@@ -14,6 +14,7 @@ import cluster_screen as cs
 from cluster_screen import (
     ClusterDeployment,
     ClusterScreen,
+    aggregate_namespaces,
     deployment_status,
     fmt_uptime,
     merge,
@@ -131,6 +132,55 @@ class NamespaceParsingTests(unittest.TestCase):
         self.assertEqual(pods["pod-1"][2], "")
         self.assertEqual(pods["pod-2"][2], "ImagePullBackOff")
         self.assertEqual(pods["pod-3"][0], "default")
+
+
+AGG_NS = ["argocd", "default"]
+AGG_DEPS = parse_deployments("""{
+  "items": [
+    {"metadata": {"name": "a-app", "namespace": "argocd"},
+     "spec": {"replicas": 1},
+     "status": {"readyReplicas": 1, "availableReplicas": 1,
+       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}},
+    {"metadata": {"name": "b-app", "namespace": "argocd"},
+     "spec": {"replicas": 2},
+     "status": {"readyReplicas": 0, "availableReplicas": 0,
+       "conditions": [{"type": "Available", "status": "False", "reason": "MinimumReplicasUnavailable"}]}},
+    {"metadata": {"name": "c-app", "namespace": "default"},
+     "spec": {"replicas": 1},
+     "status": {"readyReplicas": 1, "availableReplicas": 1,
+       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}}
+  ]
+}""")
+AGG_PODS = {
+    "pod-1": ("argocd", 3, "", "2026-08-16T10:00:00Z"),
+    "pod-2": ("argocd", 1, "ImagePullBackOff", "2026-08-16T11:00:00Z"),
+    "pod-3": ("default", 0, "", "2026-08-15T09:00:00Z"),
+}
+AGG_TOP = {"pod-1": (40, 500), "pod-2": (2, 12), "pod-3": (5, 60)}
+
+
+class NamespaceAggregateTests(unittest.TestCase):
+    def test_aggregate_namespaces(self):
+        rows = aggregate_namespaces(AGG_NS, AGG_DEPS, AGG_PODS, AGG_TOP, 4000, 15402)
+        a = [r for r in rows if r.name == "argocd"][0]
+        d = [r for r in rows if r.name == "default"][0]
+        self.assertEqual(a.total_deploys, 2)
+        self.assertEqual(a.healthy_deploys, 1)
+        self.assertEqual(a.health_pct, 50.0)
+        self.assertEqual(a.restarts, 4)
+        self.assertEqual(a.cpu_m, 42)
+        self.assertEqual(a.mem_mi, 512)
+        self.assertEqual(a.ready_pods, 1)
+        self.assertEqual(a.total_pods, 2)
+        self.assertEqual(a.error_reason, "ImagePullBackOff")
+        self.assertEqual(d.health_pct, 100.0)
+        self.assertEqual(d.total_pods, 1)
+        self.assertEqual(d.ready_pods, 1)
+
+    def test_health_pct_none_when_no_deploys(self):
+        rows = aggregate_namespaces(["empty"], [], {}, {}, 4000, 15402)
+        self.assertEqual(rows[0].total_deploys, 0)
+        self.assertIsNone(rows[0].health_pct)
 
 
 class ClusterParsingTests(unittest.TestCase):

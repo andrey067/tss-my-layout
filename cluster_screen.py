@@ -171,6 +171,83 @@ def parse_node_allocatable(node_json):
 
 
 @dataclass
+class NamespaceInfo:
+    name: str
+    total_deploys: int = 0
+    healthy_deploys: int = 0
+    ready_pods: int = 0
+    total_pods: int = 0
+    restarts: int = 0
+    cpu_m: int = 0
+    mem_mi: int = 0
+    node_cpu_m: int = 0
+    node_mem_mi: int = 0
+    error_reason: str = ""
+
+    @property
+    def health_pct(self):
+        if self.total_deploys == 0:
+            return None
+        return self.healthy_deploys / self.total_deploys * 100
+
+
+def _pod_is_ready(pod_entry):
+    # pod_entry = (namespace, restarts, reason, created)
+    return not pod_entry[2]
+
+
+def aggregate_namespaces(namespaces, deployments, pods, top, node_cpu_m, node_mem_mi):
+    ns_pods = {}
+    for pod_name, (namespace, restarts, reason, _created) in pods.items():
+        entry = ns_pods.setdefault(namespace, {"restarts": 0, "ready": 0, "total": 0, "reason": "", "cpu_m": 0, "mem_mi": 0})
+        entry["restarts"] += restarts
+        entry["total"] += 1
+        if _pod_is_ready((namespace, restarts, reason, _created)):
+            entry["ready"] += 1
+        if reason and not entry["reason"]:
+            entry["reason"] = reason
+    for pod_name, (cpu_m, mem_mi) in top.items():
+        pod_info = pods.get(pod_name)
+        if pod_info:
+            ns_pods[pod_info[0]]["cpu_m"] += cpu_m
+            ns_pods[pod_info[0]]["mem_mi"] += mem_mi
+
+    ns_deploys = {}
+    for d in deployments:
+        entry = ns_deploys.setdefault(d["namespace"], {"total": 0, "healthy": 0})
+        entry["total"] += 1
+        conditions = d["conditions"]
+        avail = conditions.get("Available", {})
+        prog = conditions.get("Progressing", {})
+        degraded = (
+            (d["replicas"] > 0 and d["available"] < d["replicas"])
+            or avail.get("status") == "False"
+            or prog.get("status") == "False"
+        )
+        if not degraded:
+            entry["healthy"] += 1
+
+    out = []
+    for ns in namespaces:
+        p = ns_pods.get(ns, {"restarts": 0, "ready": 0, "total": 0, "reason": "", "cpu_m": 0, "mem_mi": 0})
+        dp = ns_deploys.get(ns, {"total": 0, "healthy": 0})
+        out.append(NamespaceInfo(
+            name=ns,
+            total_deploys=dp["total"],
+            healthy_deploys=dp["healthy"],
+            ready_pods=p["ready"],
+            total_pods=p["total"],
+            restarts=p["restarts"],
+            cpu_m=p["cpu_m"],
+            mem_mi=p["mem_mi"],
+            node_cpu_m=node_cpu_m,
+            node_mem_mi=node_mem_mi,
+            error_reason=p["reason"],
+        ))
+    return out
+
+
+@dataclass
 class ClusterDeployment:
     namespace: str
     name: str
