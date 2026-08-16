@@ -8,6 +8,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from cluster_screen import (
+    ClusterDeployment,
+    deployment_status,
+    fmt_uptime,
+    merge,
     parse_deployments,
     parse_node_allocatable,
     parse_pods,
@@ -15,6 +19,21 @@ from cluster_screen import (
     parse_cpu,
     parse_mem,
 )
+
+MERGE_DEPS = [
+    {"namespace": "ns1", "name": "a-app", "ready": 1, "available": 1, "replicas": 1,
+     "conditions": {"Available": {"status": "True", "reason": "MinimumReplicasAvailable"}}},
+    {"namespace": "ns2", "name": "b-app", "ready": 0, "available": 0, "replicas": 2,
+     "conditions": {"Available": {"status": "False", "reason": "MinimumReplicasUnavailable"}}},
+]
+MERGE_PODS = {
+    "a-app-abc12-pod1": ("a-app", 3, "2026-08-16T10:00:00Z", ""),
+    "b-app-def34-pod1": ("b-app", 1, "2026-08-15T09:00:00Z", "ImagePullBackOff"),
+}
+MERGE_TOP = {
+    "a-app-abc12-pod1": (42, 512),
+    "b-app-def34-pod1": (1, 26),
+}
 from layout import render_calibration_frame, render_orientation_frame
 from system_resource import render_resources_frame
 from shared import W, H
@@ -102,6 +121,36 @@ class ClusterParsingTests(unittest.TestCase):
         self.assertEqual(parse_mem("512Mi"), 512)
         self.assertEqual(parse_mem("1Gi"), 1024)
         self.assertEqual(parse_mem("15772376Ki"), 15402)
+
+
+class ClusterMergeTests(unittest.TestCase):
+    def test_merge_joins_all_sources(self):
+        rows = merge(MERGE_DEPS, MERGE_PODS, MERGE_TOP, 4000, 15402)
+        a = rows[0]
+        self.assertEqual(a.name, "a-app")
+        self.assertEqual(a.restarts, 3)
+        self.assertEqual(a.cpu_m, 42)
+        self.assertEqual(a.mem_mi, 512)
+        self.assertEqual(a.node_cpu_m, 4000)
+        self.assertEqual(a.created, "2026-08-16T10:00:00Z")
+        self.assertEqual(a.error_reason, "")
+
+    def test_merge_captures_error_reason(self):
+        rows = merge(MERGE_DEPS, MERGE_PODS, MERGE_TOP, 4000, 15402)
+        self.assertEqual(rows[1].error_reason, "ImagePullBackOff")
+
+    def test_status_helper(self):
+        rows = merge(MERGE_DEPS, MERGE_PODS, MERGE_TOP, 4000, 15402)
+        label, _ = deployment_status(rows[0])
+        self.assertEqual(label, "READY")
+        label, _ = deployment_status(rows[1])
+        self.assertEqual(label, "DEGRADED")
+
+    def test_fmt_uptime(self):
+        self.assertEqual(fmt_uptime(9060), "↑ 2h31m")
+        self.assertEqual(fmt_uptime(90000), "↑ 1d1h")
+        self.assertEqual(fmt_uptime(90), "↑ 1m")
+        self.assertEqual(fmt_uptime(0), "↑ --")
 
 
 class RenderSmokeTests(unittest.TestCase):

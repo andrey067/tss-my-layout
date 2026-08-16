@@ -138,3 +138,91 @@ def parse_node_allocatable(node_json):
         return 0, 0
     alloc = nodes[0].get("status", {}).get("allocatable", {})
     return parse_cpu(alloc.get("cpu", "0")), parse_mem(alloc.get("memory", "0"))
+
+
+@dataclass
+class ClusterDeployment:
+    namespace: str
+    name: str
+    ready: int
+    available: int
+    replicas: int
+    restarts: int
+    cpu_m: int
+    mem_mi: int
+    node_cpu_m: int
+    node_mem_mi: int
+    created: str = ""
+    error_reason: str = ""
+    conditions: dict = field(default_factory=dict)
+
+
+def _cpu_pct(cpu_m, node_cpu_m):
+    return (cpu_m / node_cpu_m * 100) if node_cpu_m else 0
+
+
+def _mem_pct(mem_mi, node_mem_mi):
+    return (mem_mi / node_mem_mi * 100) if node_mem_mi else 0
+
+
+def merge(deployments, pods, top, node_cpu_m, node_mem_mi):
+    agg = {}
+    for pod_name, (workload, restarts, created, reason) in pods.items():
+        entry = agg.setdefault(workload, {"restarts": 0, "created": "", "reason": "", "cpu_m": 0, "mem_mi": 0})
+        entry["restarts"] += restarts
+        if created and (not entry["created"] or created < entry["created"]):
+            entry["created"] = created
+        if reason and not entry["reason"]:
+            entry["reason"] = reason
+    for pod_name, (cpu_m, mem_mi) in top.items():
+        info = pods.get(pod_name)
+        if info:
+            agg[info[0]]["cpu_m"] += cpu_m
+            agg[info[0]]["mem_mi"] += mem_mi
+    out = []
+    for d in deployments:
+        a = agg.get(d["name"], {})
+        out.append(ClusterDeployment(
+            namespace=d["namespace"],
+            name=d["name"],
+            ready=d["ready"],
+            available=d["available"],
+            replicas=d["replicas"],
+            conditions=d["conditions"],
+            restarts=a.get("restarts", 0),
+            cpu_m=a.get("cpu_m", 0),
+            mem_mi=a.get("mem_mi", 0),
+            node_cpu_m=node_cpu_m,
+            node_mem_mi=node_mem_mi,
+            created=a.get("created", ""),
+            error_reason=a.get("reason", ""),
+        ))
+    return out
+
+
+def deployment_status(d):
+    if d.replicas > 0 and d.available >= d.replicas:
+        return "READY", GREEN
+    avail = d.conditions.get("Available", {})
+    if avail.get("status") == "False":
+        return "DEGRADED", RED
+    prog = d.conditions.get("Progressing", {})
+    if prog.get("status") == "False":
+        return "DEGRADED", RED
+    if d.available > 0:
+        return "PROGRESSING", ORANGE
+    return "DEGRADED", RED
+
+
+def fmt_uptime(seconds):
+    seconds = int(seconds)
+    if seconds <= 0:
+        return "↑ --"
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"↑ {days}d{hours}h"
+    if hours:
+        return f"↑ {hours}h{minutes:02d}m"
+    return f"↑ {minutes}m"
