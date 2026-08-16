@@ -7,9 +7,101 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from cluster_screen import (
+    parse_deployments,
+    parse_node_allocatable,
+    parse_pods,
+    parse_top_pods,
+    parse_cpu,
+    parse_mem,
+)
 from layout import render_calibration_frame, render_orientation_frame
 from system_resource import render_resources_frame
 from shared import W, H
+
+DEPLOY_JSON = """{
+  "items": [
+    {"metadata": {"name": "b-app", "namespace": "ns2"},
+     "spec": {"replicas": 2},
+     "status": {"readyReplicas": 1, "availableReplicas": 1,
+       "conditions": [{"type": "Available", "status": "False", "reason": "MinimumReplicasUnavailable"},
+                      {"type": "Progressing", "status": "True", "reason": "ReplicaSetUpdated"}]}},
+    {"metadata": {"name": "a-app", "namespace": "ns1"},
+     "spec": {"replicas": 1},
+     "status": {"readyReplicas": 1, "availableReplicas": 1,
+       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}}
+  ]
+}"""
+
+PODS_JSON = """{
+  "items": [
+    {"metadata": {"name": "a-app-abc12-pod1", "namespace": "ns1",
+      "creationTimestamp": "2026-08-16T10:00:00Z",
+      "ownerReferences": [{"kind": "ReplicaSet", "name": "a-app-abc12"}]},
+     "status": {"containerStatuses": [
+       {"restartCount": 3, "state": {"running": {}}}]}},
+    {"metadata": {"name": "b-app-def34-pod1", "namespace": "ns2",
+      "creationTimestamp": "2026-08-15T09:00:00Z",
+      "ownerReferences": [{"kind": "ReplicaSet", "name": "b-app-def34"}]},
+     "status": {"containerStatuses": [
+       {"restartCount": 1, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]}},
+    {"metadata": {"name": "db-0", "namespace": "ns3",
+      "creationTimestamp": "2026-08-14T08:00:00Z",
+      "ownerReferences": [{"kind": "StatefulSet", "name": "db"}]},
+     "status": {"containerStatuses": [{"restartCount": 0, "state": {"running": {}}}]}}
+  ]
+}"""
+
+RS_JSON = """{
+  "items": [
+    {"metadata": {"name": "a-app-abc12",
+      "ownerReferences": [{"kind": "Deployment", "name": "a-app"}]}},
+    {"metadata": {"name": "b-app-def34",
+      "ownerReferences": [{"kind": "Deployment", "name": "b-app"}]}}
+  ]
+}"""
+
+TOP_TEXT = """NAMESPACE  NAME            CPU(cores)  MEMORY(bytes)
+ns1        a-app-abc12-pod1  42m         512Mi
+ns2        b-app-def34-pod1  1m          26Mi
+"""
+
+NODE_JSON = """{"items": [{"status": {"allocatable": {"cpu": "4", "memory": "15772376Ki"}}}]}"""
+
+
+class ClusterParsingTests(unittest.TestCase):
+    def test_parse_deployments_sorted(self):
+        deps = parse_deployments(DEPLOY_JSON)
+        self.assertEqual([d["name"] for d in deps], ["a-app", "b-app"])
+        self.assertEqual(deps[0]["ready"], 1)
+        self.assertEqual(deps[0]["available"], 1)
+        self.assertEqual(deps[1]["replicas"], 2)
+        self.assertEqual(deps[1]["conditions"]["Available"]["reason"], "MinimumReplicasUnavailable")
+
+    def test_parse_pods_maps_rs_to_deployment(self):
+        pods = parse_pods(PODS_JSON, RS_JSON)
+        self.assertEqual(pods["a-app-abc12-pod1"][0], "a-app")
+        self.assertEqual(pods["a-app-abc12-pod1"][1], 3)
+        self.assertEqual(pods["a-app-abc12-pod1"][2], "2026-08-16T10:00:00Z")
+        self.assertEqual(pods["a-app-abc12-pod1"][3], "")
+        self.assertEqual(pods["b-app-def34-pod1"][3], "ImagePullBackOff")
+        self.assertEqual(pods["db-0"][0], "db")
+
+    def test_parse_top_pods(self):
+        top = parse_top_pods(TOP_TEXT)
+        self.assertEqual(top["a-app-abc12-pod1"], (42, 512))
+        self.assertEqual(top["b-app-def34-pod1"], (1, 26))
+
+    def test_parse_node_allocatable(self):
+        self.assertEqual(parse_node_allocatable(NODE_JSON), (4000, 15402))
+
+    def test_parse_units(self):
+        self.assertEqual(parse_cpu("42m"), 42)
+        self.assertEqual(parse_cpu("2"), 2000)
+        self.assertEqual(parse_cpu("<unknown>"), 0)
+        self.assertEqual(parse_mem("512Mi"), 512)
+        self.assertEqual(parse_mem("1Gi"), 1024)
+        self.assertEqual(parse_mem("15772376Ki"), 15402)
 
 
 class RenderSmokeTests(unittest.TestCase):
