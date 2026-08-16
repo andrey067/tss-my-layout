@@ -18,6 +18,8 @@ from cluster_screen import (
     parse_top_pods,
     parse_cpu,
     parse_mem,
+    render_cluster_frame,
+    render_cluster_offline,
 )
 
 MERGE_DEPS = [
@@ -151,6 +153,35 @@ class ClusterMergeTests(unittest.TestCase):
         self.assertEqual(fmt_uptime(90000), "↑ 1d1h")
         self.assertEqual(fmt_uptime(90), "↑ 1m")
         self.assertEqual(fmt_uptime(0), "↑ --")
+
+
+class ClusterRenderTests(unittest.TestCase):
+    def setUp(self):
+        self.deploy = ClusterDeployment(
+            namespace="docs", name="docs-site", ready=1, available=1,
+            replicas=1, restarts=4, cpu_m=42, mem_mi=512,
+            node_cpu_m=4000, node_mem_mi=15402, created="2026-08-16T10:00:00Z",
+            error_reason="", conditions={"Available": {"status": "True", "reason": "MinimumReplicasAvailable"}},
+        )
+
+    def test_render_cluster_frame_size(self):
+        img = render_cluster_frame(self.deploy, 3, 27, "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+    def test_render_degraded_with_reason(self):
+        d = ClusterDeployment(
+            namespace="docs", name="docs-site", ready=0, available=0,
+            replicas=1, restarts=4, cpu_m=0, mem_mi=0,
+            node_cpu_m=4000, node_mem_mi=15402, created="2026-08-15T09:00:00Z",
+            error_reason="ImagePullBackOff",
+            conditions={"Available": {"status": "False", "reason": "MinimumReplicasUnavailable"}},
+        )
+        img = render_cluster_frame(d, 1, 2, "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+    def test_render_offline_size(self):
+        img = render_cluster_offline("deploy: unable to connect", "v1.2.0")
+        self.assertEqual(img.size, (W, H))
 
 
 class RenderSmokeTests(unittest.TestCase):

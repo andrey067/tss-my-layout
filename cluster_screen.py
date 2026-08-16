@@ -226,3 +226,75 @@ def fmt_uptime(seconds):
     if hours:
         return f"↑ {hours}h{minutes:02d}m"
     return f"↑ {minutes}m"
+
+
+def _header(draw, version):
+    draw.rectangle([8, 6, W - 9, 8], fill=PURPLE)
+    draw.text((10, 10), "CLUSTER", fill=PURPLE, font=FONT_BIG)
+    draw.text((145, 14), version, fill=GREEN, font=FONT_TINY)
+    draw.rectangle([8, 34, W - 9, 35], fill=PURPLE_DIM)
+
+
+def _uptime_seconds(created):
+    if not created:
+        return 0
+    try:
+        ts = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        return max(0, int(time.time() - ts.timestamp()))
+    except ValueError:
+        return 0
+
+
+def render_cluster_frame(deploy, idx, total, version):
+    img = new_frame()
+    draw = ImageDraw.Draw(img)
+    _header(draw, version)
+
+    label, color = deployment_status(deploy)
+    name = truncate(deploy.name, FONT_BIG, 220, draw)
+    draw.text((18, 50), name, fill=color, font=FONT_BIG)
+    draw.text((300, 56), f"[{label}]", fill=color, font=FONT_SMALL)
+    draw.text((428, 56), f"{idx}/{total}", fill=WHITE_DIM, font=FONT_SMALL)
+    draw.text((18, 78), f"ns: {deploy.namespace}", fill=WHITE_DIM, font=FONT_SMALL)
+
+    replica_pct = (deploy.available / deploy.replicas * 100) if deploy.replicas else 0
+    draw.text((18, 96), f"{deploy.ready}/{deploy.replicas}", fill=color, font=FONT_DATA)
+    draw.text((78, 96), "AVAIL", fill=WHITE_DIM, font=FONT_TINY)
+    draw_bar(draw, 150, 98, 300, 10, replica_pct, color)
+
+    cpu_pct = _cpu_pct(deploy.cpu_m, deploy.node_cpu_m)
+    draw.text((18, 128), f"{deploy.cpu_m}m", fill=CYAN, font=FONT_DATA)
+    draw.text((78, 128), f"{cpu_pct:.0f}%", fill=usage_color(cpu_pct), font=FONT_DATA)
+    draw_bar(draw, 150, 130, 300, 10, cpu_pct, usage_color(cpu_pct))
+
+    mem_pct = _mem_pct(deploy.mem_mi, deploy.node_mem_mi)
+    draw.text((18, 160), f"{deploy.mem_mi}Mi", fill=CYAN, font=FONT_DATA)
+    draw.text((78, 160), f"{mem_pct:.0f}%", fill=usage_color(mem_pct), font=FONT_DATA)
+    draw_bar(draw, 150, 162, 300, 10, mem_pct, usage_color(mem_pct))
+
+    restarts = deploy.restarts
+    restart_color = RED if restarts >= 5 else (ORANGE if restarts >= 1 else GREEN)
+    draw.text((18, 192), str(restarts), fill=restart_color, font=FONT_DATA)
+    draw.text((42, 192), "RESTARTS", fill=WHITE_DIM, font=FONT_TINY)
+    draw_bar(draw, 150, 194, 300, 10, min(restarts, 10) / 10 * 100, restart_color)
+    draw.text((368, 192), fmt_uptime(_uptime_seconds(deploy.created)), fill=GREEN_DIM, font=FONT_TINY)
+
+    reason = deploy.error_reason
+    if not reason and deploy.available < deploy.replicas:
+        reason = deploy.conditions.get("Progressing", {}).get("reason", "")
+    if reason:
+        draw.text((18, 226), f"\u26a0 {reason}", fill=RED, font=FONT_SMALL)
+
+    draw_corners(draw)
+    return img
+
+
+def render_cluster_offline(reason, version):
+    img = new_frame()
+    draw = ImageDraw.Draw(img)
+    _header(draw, version)
+    draw.text((18, 60), "CLUSTER OFFLINE", fill=RED, font=FONT_BIG)
+    if reason:
+        draw.text((18, 100), truncate(reason, FONT_SMALL, W - 40, draw), fill=ORANGE, font=FONT_SMALL)
+    draw_corners(draw)
+    return img
