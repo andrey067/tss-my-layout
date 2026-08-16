@@ -55,23 +55,29 @@ python3 main.py
 - `screen.py`: loop principal
 - `layout.py`: layouts compartilhados (calibração/orientação)
 - `system_resource.py`: coleta/render de recursos do sistema
-- `cluster_screen.py`: coleta/render de deployments do cluster Kubernetes (via `kubectl`)
+- `cluster_screen.py`: coleta/render de namespaces do cluster Kubernetes (via `kubectl`), com gauge radial de saúde, barras, restarts e sparkline de CPU
 - `shared.py`: driver serial, cores, fontes e helpers de desenho
 
 ### Rotação entre telas
 
 O dashboard alterna automaticamente entre a tela **Resources** e a tela
-**CLUSTER** (que percorre os deployments do cluster, um por vez). Configure no
-`.env`:
+**NAMESPACES** (que percorre os namespaces do cluster, um por vez). Configure
+no `.env`:
 
 - `RESOURCES_SCREEN_SECONDS` (padrão `20`) — tempo da tela Resources
-- `CLUSTER_SCREEN_SECONDS` (padrão `40`) — tempo percorrendo os deployments
-- `DEPLOY_ROTATE_SECONDS` (padrão `5`) — segundos por deployment
+- `NAMESPACES_SCREEN_SECONDS` (padrão `40`) — tempo percorrendo os namespaces
+- `NS_ROTATE_SECONDS` (padrão `5`) — segundos por namespace
 
-A tela CLUSTER usa `kubectl` (lê deployments, pods, replicasets e `kubectl top
-pods`), portanto o usuário que roda o serviço precisa de permissão de leitura
-no cluster. A lista é re-escaneada a cada rotação: deployments adicionados ou
-removidos aparecem/somem sem travar o processo.
+Para compatibilidade, as vars antigas `CLUSTER_SCREEN_SECONDS` e
+`DEPLOY_ROTATE_SECONDS` ainda são lidas como fallback quando as novas não
+estiverem definidas.
+
+A tela NAMESPACES usa `kubectl` (lê namespaces, deployments, pods e `kubectl
+top pods`), portanto o usuário que roda o serviço precisa de permissão de
+leitura no cluster. A lista é re-escaneada a cada rotação: namespaces
+adicionados ou removidos aparecem/somem sem travar o processo. Os visuais
+(gauge radial, barras finas e sparkline) são inspirados no projeto
+[`mathoudebine/turing-smart-screen-python`](https://github.com/mathoudebine/turing-smart-screen-python).
 
 ## Rodar automaticamente no boot (systemd)
 
