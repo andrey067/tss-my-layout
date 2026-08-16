@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -599,3 +600,88 @@ class ClusterScreen:
         self._advance(now)
         deploy = self.deployments[self.idx]
         return render_cluster_frame(deploy, self.idx + 1, len(self.deployments), self.version)
+
+
+def collect_namespaces():
+    ns_out, err = _run_kubectl(["get", "ns", "-o", "json"])
+    if err:
+        return [], f"ns: {err}"
+    deps_out, err = _run_kubectl(["get", "deploy", "-A", "-o", "json"])
+    if err:
+        return [], f"deploy: {err}"
+    pods_out, err = _run_kubectl(["get", "pods", "-A", "-o", "json"])
+    if err:
+        return [], f"pods: {err}"
+    top_out, err = _run_kubectl(["top", "pods", "-A", "--no-headers"])
+    if err:
+        return [], f"top: {err}"
+    node_cpu_m, node_mem_mi = 0, 0
+    node_out, err = _run_kubectl(["get", "nodes", "-o", "json"])
+    if not err and node_out:
+        node_cpu_m, node_mem_mi = parse_node_allocatable(node_out)
+    namespaces = parse_namespaces(ns_out)
+    deployments = parse_deployments(deps_out)
+    pods = parse_pods_by_namespace(pods_out)
+    top = parse_top_pods(top_out)
+    return aggregate_namespaces(namespaces, deployments, pods, top, node_cpu_m, node_mem_mi), ""
+
+
+class NamespaceScreen:
+    def __init__(self):
+        self.namespaces = []
+        self.error = ""
+        self.idx = 0
+        self._done = False
+        self._load_ts = 0.0
+        self._advance_ts = 0.0
+        self.cpu_hist = deque(maxlen=60)
+        self._rotate_seconds = max(1.0, float(os.getenv(
+            "NS_ROTATE_SECONDS", os.getenv("DEPLOY_ROTATE_SECONDS", "5"))))
+        self._scan_seconds = max(10.0, float(os.getenv(
+            "NAMESPACES_SCREEN_SECONDS", os.getenv("CLUSTER_SCREEN_SECONDS", "40"))))
+        self.version = get_version()
+
+    def reset(self):
+        self.namespaces = []
+        self.error = ""
+        self.idx = 0
+        self._done = False
+        self._load_ts = 0.0
+        self._advance_ts = 0.0
+
+    def finished(self):
+        return self._done
+
+    def _load(self):
+        self.namespaces, self.error = collect_namespaces()
+        self._load_ts = time.time()
+        self.idx = 0
+        self._advance_ts = 0.0
+        self._done = not bool(self.namespaces)
+
+    def _advance(self, now):
+        if not self.namespaces:
+            return
+        if self._advance_ts == 0.0:
+            self._advance_ts = now
+            return
+        if now - self._advance_ts < self._rotate_seconds:
+            return
+        self._advance_ts = now
+        self.idx += 1
+        if self.idx >= len(self.namespaces):
+            self.idx = 0
+            self._done = True
+
+    def render(self):
+        now = time.time()
+        if not self.namespaces:
+            if now - self._load_ts >= 5.0:
+                self._load()
+            return render_namespace_offline(self.error, self.version)
+        if now - self._load_ts >= self._scan_seconds:
+            self._load()
+        self._advance(now)
+        info = self.namespaces[self.idx]
+        self.cpu_hist.append(float(info.cpu_m))
+        return render_namespace_frame(info, self.idx + 1, len(self.namespaces), self.version, list(self.cpu_hist))

@@ -227,6 +227,58 @@ class NamespaceRenderTests(unittest.TestCase):
         self.assertEqual(img.size, (W, H))
 
 
+class NamespaceScreenTests(unittest.TestCase):
+    def test_collect_failure_returns_empty_and_reason(self):
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            raise FileNotFoundError("kubectl not found")
+
+        cs.subprocess.run = fake_run
+        try:
+            deps, err = cs.collect_namespaces()
+            self.assertEqual(deps, [])
+            self.assertNotEqual(err, "")
+        finally:
+            cs.subprocess.run = real_run
+
+    def test_rotation_advances_and_wraps(self):
+        info = NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1)
+        screen = cs.NamespaceScreen()
+        screen.namespaces = [info, info, info]
+        screen._load_ts = time.time()
+        screen._advance_ts = 0
+        screen._rotate_seconds = 5
+        t0 = 1000.0
+        screen._advance(t0)
+        self.assertEqual(screen.idx, 0)
+        screen._advance(t0 + 5)
+        self.assertEqual(screen.idx, 1)
+        screen._advance(t0 + 10)
+        self.assertEqual(screen.idx, 2)
+        screen._advance(t0 + 15)
+        self.assertEqual(screen.idx, 0)
+        self.assertTrue(screen.finished())
+
+    def test_empty_list_render_offline(self):
+        screen = cs.NamespaceScreen()
+        screen.namespaces = []
+        screen.error = "ns: unable to connect"
+        screen._load_ts = time.time()
+        img = screen.render()
+        self.assertEqual(img.size, (W, H))
+
+    def test_sparkline_accumulates_cpu(self):
+        screen = cs.NamespaceScreen()
+        screen.namespaces = [NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1, cpu_m=41)]
+        screen._load_ts = time.time()
+        screen._advance_ts = time.time()
+        screen.render()
+        screen.render()
+        self.assertGreaterEqual(len(screen.cpu_hist), 1)
+        self.assertLessEqual(len(screen.cpu_hist), 60)
+
+
 class ClusterParsingTests(unittest.TestCase):
     def test_parse_deployments_sorted(self):
         deps = parse_deployments(DEPLOY_JSON)
