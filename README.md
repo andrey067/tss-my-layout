@@ -55,7 +55,23 @@ python3 main.py
 - `screen.py`: loop principal
 - `layout.py`: layouts compartilhados (calibração/orientação)
 - `system_resource.py`: coleta/render de recursos do sistema
+- `cluster_screen.py`: coleta/render de deployments do cluster Kubernetes (via `kubectl`)
 - `shared.py`: driver serial, cores, fontes e helpers de desenho
+
+### Rotação entre telas
+
+O dashboard alterna automaticamente entre a tela **Resources** e a tela
+**CLUSTER** (que percorre os deployments do cluster, um por vez). Configure no
+`.env`:
+
+- `RESOURCES_SCREEN_SECONDS` (padrão `20`) — tempo da tela Resources
+- `CLUSTER_SCREEN_SECONDS` (padrão `40`) — tempo percorrendo os deployments
+- `DEPLOY_ROTATE_SECONDS` (padrão `5`) — segundos por deployment
+
+A tela CLUSTER usa `kubectl` (lê deployments, pods, replicasets e `kubectl top
+pods`), portanto o usuário que roda o serviço precisa de permissão de leitura
+no cluster. A lista é re-escaneada a cada rotação: deployments adicionados ou
+removidos aparecem/somem sem travar o processo.
 
 ## Rodar automaticamente no boot (systemd)
 

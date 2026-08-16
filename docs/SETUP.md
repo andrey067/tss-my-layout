@@ -48,9 +48,19 @@ cp .env.example .env
 | Variável | Descrição | Padrão |
 |----------|-----------|--------|
 | `REFRESH_INTERVAL` | Intervalo de refresh (s) | `1` |
-| `RESOURCES_SCREEN_SECONDS` | Tempo tela recursos | `30` |
+| `RESOURCES_SCREEN_SECONDS` | Tempo tela recursos | `20` |
+| `CLUSTER_SCREEN_SECONDS` | Tempo percorrendo deployments | `40` |
+| `DEPLOY_ROTATE_SECONDS` | Segundos por deployment | `5` |
 | `CALIBRATION_MODE` | Modo calibração | `false` |
 | `ORIENTATION_MODE` | Modo orientação | `false` |
+
+### Rotação entre telas
+
+O dashboard alterna entre a tela **Resources** e a tela **CLUSTER**. A tela
+CLUSTER percorre os deployments do cluster Kubernetes (um por vez) mostrando
+ready/available, restarts, CPU/memória (`kubectl top pods`) e motivo de erro
+quando não-ready. Requer acesso de leitura ao cluster via `kubectl` pelo
+usuário que roda o serviço.
 
 ## Configuração da Porta Serial
 
