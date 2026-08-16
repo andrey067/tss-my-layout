@@ -239,6 +239,23 @@ class ClusterEraRemovalTests(unittest.TestCase):
         self.assertFalse(hasattr(cs, "ClusterScreen"))
 
 
+class NamespaceScreenIntegrationTests(unittest.TestCase):
+    def test_namespace_screen_constructs(self):
+        s = cs.NamespaceScreen()
+        self.assertIsInstance(s, cs.NamespaceScreen)
+
+    def test_env_vars_fallback(self):
+        os.environ.pop("NS_ROTATE_SECONDS", None)
+        os.environ["DEPLOY_ROTATE_SECONDS"] = "7"
+        os.environ.pop("NAMESPACES_SCREEN_SECONDS", None)
+        os.environ["CLUSTER_SCREEN_SECONDS"] = "30"
+        s = cs.NamespaceScreen()
+        self.assertEqual(s._rotate_seconds, 7.0)
+        self.assertEqual(s._scan_seconds, 30.0)
+        os.environ.pop("DEPLOY_ROTATE_SECONDS", None)
+        os.environ.pop("CLUSTER_SCREEN_SECONDS", None)
+
+
 class ClusterParsingTests(unittest.TestCase):
     def test_parse_deployments_sorted(self):
         deps = parse_deployments(DEPLOY_JSON)
