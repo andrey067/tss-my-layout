@@ -11,7 +11,6 @@ from datetime import datetime
 from PIL import ImageDraw
 
 from shared import (
-    BORDER,
     CYAN,
     FONT_BIG,
     FONT_DATA,
@@ -25,7 +24,6 @@ from shared import (
     RED,
     WHITE_DIM,
     W,
-    H,
     draw_bar,
     draw_corners,
     new_frame,
@@ -298,3 +296,93 @@ def render_cluster_offline(reason, version):
         draw.text((18, 100), truncate(reason, FONT_SMALL, W - 40, draw), fill=ORANGE, font=FONT_SMALL)
     draw_corners(draw)
     return img
+
+
+def _run_kubectl(args, timeout=5):
+    try:
+        result = subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return None, str(exc)
+    if result.returncode != 0:
+        return None, (result.stderr or result.stdout or "").strip()
+    return result.stdout, ""
+
+
+def collect_cluster():
+    deps_out, err = _run_kubectl(["get", "deploy", "-A", "-o", "json"])
+    if err:
+        return [], f"deploy: {err}"
+    pods_out, err = _run_kubectl(["get", "pods", "-A", "-o", "json"])
+    if err:
+        return [], f"pods: {err}"
+    rs_out, err = _run_kubectl(["get", "rs", "-A", "-o", "json"])
+    if err:
+        return [], f"rs: {err}"
+    top_out, err = _run_kubectl(["top", "pods", "-A", "--no-headers"])
+    if err:
+        return [], f"top: {err}"
+    node_cpu_m, node_mem_mi = 0, 0
+    node_out, err = _run_kubectl(["get", "nodes", "-o", "json"])
+    if not err and node_out:
+        node_cpu_m, node_mem_mi = parse_node_allocatable(node_out)
+    deployments = parse_deployments(deps_out)
+    pods = parse_pods(pods_out, rs_out)
+    top = parse_top_pods(top_out)
+    return merge(deployments, pods, top, node_cpu_m, node_mem_mi), ""
+
+
+class ClusterScreen:
+    def __init__(self):
+        self.deployments = []
+        self.error = ""
+        self.idx = 0
+        self._done = False
+        self._load_ts = 0.0
+        self._advance_ts = 0.0
+        self._rotate_seconds = max(1.0, float(os.getenv("DEPLOY_ROTATE_SECONDS", "5")))
+        self._scan_seconds = max(10.0, float(os.getenv("CLUSTER_SCREEN_SECONDS", "40")))
+        self.version = get_version()
+
+    def reset(self):
+        self.deployments = []
+        self.error = ""
+        self.idx = 0
+        self._done = False
+        self._load_ts = 0.0
+        self._advance_ts = 0.0
+
+    def finished(self):
+        return self._done
+
+    def _load(self):
+        self.deployments, self.error = collect_cluster()
+        self._load_ts = time.time()
+        self.idx = 0
+        self._advance_ts = 0.0
+        self._done = not bool(self.deployments)
+
+    def _advance(self, now):
+        if not self.deployments:
+            return
+        if self._advance_ts == 0.0:
+            self._advance_ts = now
+            return
+        if now - self._advance_ts < self._rotate_seconds:
+            return
+        self._advance_ts = now
+        self.idx += 1
+        if self.idx >= len(self.deployments):
+            self.idx = 0
+            self._done = True
+
+    def render(self):
+        now = time.time()
+        if not self.deployments:
+            if now - self._load_ts >= 5.0:
+                self._load()
+            return render_cluster_offline(self.error, self.version)
+        if now - self._load_ts >= self._scan_seconds:
+            self._load()
+        self._advance(now)
+        deploy = self.deployments[self.idx]
+        return render_cluster_frame(deploy, self.idx + 1, len(self.deployments), self.version)

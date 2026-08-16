@@ -2,10 +2,14 @@
 """Smoke test: import all modules and render frames without a physical display."""
 
 import os
+import subprocess
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import cluster_screen as cs
 
 from cluster_screen import (
     ClusterDeployment,
@@ -21,6 +25,9 @@ from cluster_screen import (
     render_cluster_frame,
     render_cluster_offline,
 )
+from layout import render_calibration_frame, render_orientation_frame
+from system_resource import render_resources_frame
+from shared import W, H
 
 MERGE_DEPS = [
     {"namespace": "ns1", "name": "a-app", "ready": 1, "available": 1, "replicas": 1,
@@ -36,9 +43,6 @@ MERGE_TOP = {
     "a-app-abc12-pod1": (42, 512),
     "b-app-def34-pod1": (1, 26),
 }
-from layout import render_calibration_frame, render_orientation_frame
-from system_resource import render_resources_frame
-from shared import W, H
 
 DEPLOY_JSON = """{
   "items": [
@@ -181,6 +185,48 @@ class ClusterRenderTests(unittest.TestCase):
 
     def test_render_offline_size(self):
         img = render_cluster_offline("deploy: unable to connect", "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+
+class ClusterScreenTests(unittest.TestCase):
+    def test_collect_failure_returns_empty_and_reason(self):
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            raise FileNotFoundError("kubectl not found")
+
+        cs.subprocess.run = fake_run
+        try:
+            deps, err = cs.collect_cluster()
+            self.assertEqual(deps, [])
+            self.assertNotEqual(err, "")
+        finally:
+            cs.subprocess.run = real_run
+
+    def test_rotation_advances_and_wraps(self):
+        d = ClusterDeployment("ns", "a", 1, 1, 1, 0, 10, 100, 4000, 15402)
+        screen = cs.ClusterScreen()
+        screen.deployments = [d, d, d]
+        screen._load_ts = time.time()
+        screen._advance_ts = 0
+        screen._rotate_seconds = 5
+        t0 = 1000.0
+        screen._advance(t0)
+        self.assertEqual(screen.idx, 0)
+        screen._advance(t0 + 5)
+        self.assertEqual(screen.idx, 1)
+        screen._advance(t0 + 10)
+        self.assertEqual(screen.idx, 2)
+        screen._advance(t0 + 15)
+        self.assertEqual(screen.idx, 0)
+        self.assertTrue(screen.finished())
+
+    def test_empty_list_render_offline(self):
+        screen = cs.ClusterScreen()
+        screen.deployments = []
+        screen.error = "top: metrics not available"
+        screen._load_ts = time.time()
+        img = screen.render()
         self.assertEqual(img.size, (W, H))
 
 
