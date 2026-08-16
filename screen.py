@@ -9,6 +9,7 @@ from serial import SerialException
 from layout import render_calibration_frame, render_orientation_frame
 from shared import Screen, ScreenLockError, find_serial_port
 from system_resource import SystemResourceScreen
+from cluster_screen import ClusterScreen
 
 
 def _load_env_file():
@@ -58,8 +59,16 @@ def run_dashboard():
     orientation_mode = _env_bool("ORIENTATION_MODE", False)
 
     resource_screen = SystemResourceScreen()
+    cluster_screen = ClusterScreen()
+
+    resources_seconds = max(5.0, float(os.getenv("RESOURCES_SCREEN_SECONDS", "20")))
+    cluster_seconds = max(5.0, float(os.getenv("CLUSTER_SCREEN_SECONDS", "40")))
 
     screen = _new_screen()
+
+    phase = "resources"
+    phase_start = time.time()
+    cluster_screen.reset()
 
     while True:
         if orientation_mode:
@@ -67,7 +76,19 @@ def run_dashboard():
         elif calibration_mode:
             frame = render_calibration_frame()
         else:
-            frame = resource_screen.render()
+            now = time.time()
+            if phase == "resources":
+                if now - phase_start >= resources_seconds:
+                    phase = "cluster"
+                    phase_start = now
+                    cluster_screen.reset()
+                frame = resource_screen.render()
+            elif now - phase_start >= cluster_seconds or cluster_screen.finished():
+                phase = "resources"
+                phase_start = now
+                frame = resource_screen.render()
+            else:
+                frame = cluster_screen.render()
 
         try:
             screen.show(frame)

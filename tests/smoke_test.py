@@ -13,6 +13,7 @@ import cluster_screen as cs
 
 from cluster_screen import (
     ClusterDeployment,
+    ClusterScreen,
     deployment_status,
     fmt_uptime,
     merge,
@@ -228,6 +229,21 @@ class ClusterScreenTests(unittest.TestCase):
         screen._load_ts = time.time()
         img = screen.render()
         self.assertEqual(img.size, (W, H))
+
+
+class ScreenIntegrationTests(unittest.TestCase):
+    def test_cluster_screen_constructs(self):
+        s = ClusterScreen()
+        self.assertIsInstance(s, ClusterScreen)
+
+    def test_env_vars_have_defaults(self):
+        import os
+        os.environ.pop("DEPLOY_ROTATE_SECONDS", None)
+        os.environ.pop("CLUSTER_SCREEN_SECONDS", None)
+        os.environ.pop("RESOURCES_SCREEN_SECONDS", None)
+        s = ClusterScreen()
+        self.assertGreaterEqual(s._rotate_seconds, 1.0)
+        self.assertGreaterEqual(s._scan_seconds, 10.0)
 
 
 class RenderSmokeTests(unittest.TestCase):
