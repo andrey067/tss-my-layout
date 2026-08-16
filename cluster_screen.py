@@ -6,8 +6,7 @@ import os
 import subprocess
 import time
 from collections import deque
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 
 from PIL import ImageDraw
 
@@ -86,38 +85,6 @@ def parse_deployments(json_str):
         })
     out.sort(key=lambda d: (d["namespace"], d["name"]))
     return out
-
-
-def parse_pods(pods_json, rs_json):
-    rs_owner = {}
-    for rs in json.loads(rs_json).get("items", []):
-        for ref in rs.get("metadata", {}).get("ownerReferences", []):
-            if ref.get("kind") == "Deployment":
-                rs_owner[rs["metadata"]["name"]] = ref["name"]
-    result = {}
-    for pod in json.loads(pods_json).get("items", []):
-        meta = pod.get("metadata", {})
-        pod_name = meta.get("name")
-        workload = None
-        for ref in meta.get("ownerReferences", []):
-            kind = ref.get("kind")
-            if kind == "ReplicaSet":
-                workload = rs_owner.get(ref["name"])
-            elif kind in ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"):
-                workload = ref["name"]
-            if workload:
-                break
-        if not workload:
-            continue
-        restarts = 0
-        reason = ""
-        for cstatus in pod.get("status", {}).get("containerStatuses", []):
-            restarts += int(cstatus.get("restartCount", 0) or 0)
-            if not reason:
-                waiting = cstatus.get("state", {}).get("waiting", {})
-                reason = waiting.get("reason", "")
-        result[pod_name] = (workload, restarts, meta.get("creationTimestamp", ""), reason)
-    return result
 
 
 def parse_top_pods(text):
@@ -352,164 +319,12 @@ def render_namespace_offline(reason, version):
     return img
 
 
-@dataclass
-class ClusterDeployment:
-    namespace: str
-    name: str
-    ready: int
-    available: int
-    replicas: int
-    restarts: int
-    cpu_m: int
-    mem_mi: int
-    node_cpu_m: int
-    node_mem_mi: int
-    created: str = ""
-    error_reason: str = ""
-    conditions: dict = field(default_factory=dict)
-
-
 def _cpu_pct(cpu_m, node_cpu_m):
     return (cpu_m / node_cpu_m * 100) if node_cpu_m else 0
 
 
 def _mem_pct(mem_mi, node_mem_mi):
     return (mem_mi / node_mem_mi * 100) if node_mem_mi else 0
-
-
-def merge(deployments, pods, top, node_cpu_m, node_mem_mi):
-    agg = {}
-    for pod_name, (workload, restarts, created, reason) in pods.items():
-        entry = agg.setdefault(workload, {"restarts": 0, "created": "", "reason": "", "cpu_m": 0, "mem_mi": 0})
-        entry["restarts"] += restarts
-        if created and (not entry["created"] or created < entry["created"]):
-            entry["created"] = created
-        if reason and not entry["reason"]:
-            entry["reason"] = reason
-    for pod_name, (cpu_m, mem_mi) in top.items():
-        info = pods.get(pod_name)
-        if info:
-            agg[info[0]]["cpu_m"] += cpu_m
-            agg[info[0]]["mem_mi"] += mem_mi
-    out = []
-    for d in deployments:
-        a = agg.get(d["name"], {})
-        out.append(ClusterDeployment(
-            namespace=d["namespace"],
-            name=d["name"],
-            ready=d["ready"],
-            available=d["available"],
-            replicas=d["replicas"],
-            conditions=d["conditions"],
-            restarts=a.get("restarts", 0),
-            cpu_m=a.get("cpu_m", 0),
-            mem_mi=a.get("mem_mi", 0),
-            node_cpu_m=node_cpu_m,
-            node_mem_mi=node_mem_mi,
-            created=a.get("created", ""),
-            error_reason=a.get("reason", ""),
-        ))
-    return out
-
-
-def deployment_status(d):
-    if d.replicas > 0 and d.available >= d.replicas:
-        return "READY", GREEN
-    avail = d.conditions.get("Available", {})
-    if avail.get("status") == "False":
-        return "DEGRADED", RED
-    prog = d.conditions.get("Progressing", {})
-    if prog.get("status") == "False":
-        return "DEGRADED", RED
-    if d.available > 0:
-        return "PROGRESSING", ORANGE
-    return "DEGRADED", RED
-
-
-def fmt_uptime(seconds):
-    seconds = int(seconds)
-    if seconds <= 0:
-        return "↑ --"
-    days, rem = divmod(seconds, 86400)
-    hours, rem = divmod(rem, 3600)
-    minutes = rem // 60
-    if days:
-        return f"↑ {days}d{hours}h"
-    if hours:
-        return f"↑ {hours}h{minutes:02d}m"
-    return f"↑ {minutes}m"
-
-
-def _header(draw, version):
-    draw.rectangle([8, 6, W - 9, 8], fill=PURPLE)
-    draw.text((10, 10), "CLUSTER", fill=PURPLE, font=FONT_BIG)
-    draw.text((145, 14), version, fill=GREEN, font=FONT_TINY)
-    draw.rectangle([8, 34, W - 9, 35], fill=PURPLE_DIM)
-
-
-def _uptime_seconds(created):
-    if not created:
-        return 0
-    try:
-        ts = datetime.fromisoformat(created.replace("Z", "+00:00"))
-        return max(0, int(time.time() - ts.timestamp()))
-    except ValueError:
-        return 0
-
-
-def render_cluster_frame(deploy, idx, total, version):
-    img = new_frame()
-    draw = ImageDraw.Draw(img)
-    _header(draw, version)
-
-    label, color = deployment_status(deploy)
-    name = truncate(deploy.name, FONT_BIG, 220, draw)
-    draw.text((18, 50), name, fill=color, font=FONT_BIG)
-    draw.text((300, 56), f"[{label}]", fill=color, font=FONT_SMALL)
-    draw.text((428, 56), f"{idx}/{total}", fill=WHITE_DIM, font=FONT_SMALL)
-    draw.text((18, 78), f"ns: {deploy.namespace}", fill=WHITE_DIM, font=FONT_SMALL)
-
-    replica_pct = (deploy.available / deploy.replicas * 100) if deploy.replicas else 0
-    draw.text((18, 96), f"{deploy.ready}/{deploy.replicas}", fill=color, font=FONT_DATA)
-    draw.text((78, 96), "AVAIL", fill=WHITE_DIM, font=FONT_TINY)
-    draw_bar(draw, 150, 98, 300, 10, replica_pct, color)
-
-    cpu_pct = _cpu_pct(deploy.cpu_m, deploy.node_cpu_m)
-    draw.text((18, 128), f"{deploy.cpu_m}m", fill=CYAN, font=FONT_DATA)
-    draw.text((78, 128), f"{cpu_pct:.0f}%", fill=usage_color(cpu_pct), font=FONT_DATA)
-    draw_bar(draw, 150, 130, 300, 10, cpu_pct, usage_color(cpu_pct))
-
-    mem_pct = _mem_pct(deploy.mem_mi, deploy.node_mem_mi)
-    draw.text((18, 160), f"{deploy.mem_mi}Mi", fill=CYAN, font=FONT_DATA)
-    draw.text((78, 160), f"{mem_pct:.0f}%", fill=usage_color(mem_pct), font=FONT_DATA)
-    draw_bar(draw, 150, 162, 300, 10, mem_pct, usage_color(mem_pct))
-
-    restarts = deploy.restarts
-    restart_color = RED if restarts >= 5 else (ORANGE if restarts >= 1 else GREEN)
-    draw.text((18, 192), str(restarts), fill=restart_color, font=FONT_DATA)
-    draw.text((42, 192), "RESTARTS", fill=WHITE_DIM, font=FONT_TINY)
-    draw_bar(draw, 150, 194, 300, 10, min(restarts, 10) / 10 * 100, restart_color)
-    draw.text((368, 192), fmt_uptime(_uptime_seconds(deploy.created)), fill=GREEN_DIM, font=FONT_TINY)
-
-    reason = deploy.error_reason
-    if not reason and deploy.available < deploy.replicas:
-        reason = deploy.conditions.get("Progressing", {}).get("reason", "")
-    if reason:
-        draw.text((18, 226), f"\u26a0 {reason}", fill=RED, font=FONT_SMALL)
-
-    draw_corners(draw)
-    return img
-
-
-def render_cluster_offline(reason, version):
-    img = new_frame()
-    draw = ImageDraw.Draw(img)
-    _header(draw, version)
-    draw.text((18, 60), "CLUSTER OFFLINE", fill=RED, font=FONT_BIG)
-    if reason:
-        draw.text((18, 100), truncate(reason, FONT_SMALL, W - 40, draw), fill=ORANGE, font=FONT_SMALL)
-    draw_corners(draw)
-    return img
 
 
 def _run_kubectl(args, timeout=5):
@@ -520,86 +335,6 @@ def _run_kubectl(args, timeout=5):
     if result.returncode != 0:
         return None, (result.stderr or result.stdout or "").strip()
     return result.stdout, ""
-
-
-def collect_cluster():
-    deps_out, err = _run_kubectl(["get", "deploy", "-A", "-o", "json"])
-    if err:
-        return [], f"deploy: {err}"
-    pods_out, err = _run_kubectl(["get", "pods", "-A", "-o", "json"])
-    if err:
-        return [], f"pods: {err}"
-    rs_out, err = _run_kubectl(["get", "rs", "-A", "-o", "json"])
-    if err:
-        return [], f"rs: {err}"
-    top_out, err = _run_kubectl(["top", "pods", "-A", "--no-headers"])
-    if err:
-        return [], f"top: {err}"
-    node_cpu_m, node_mem_mi = 0, 0
-    node_out, err = _run_kubectl(["get", "nodes", "-o", "json"])
-    if not err and node_out:
-        node_cpu_m, node_mem_mi = parse_node_allocatable(node_out)
-    deployments = parse_deployments(deps_out)
-    pods = parse_pods(pods_out, rs_out)
-    top = parse_top_pods(top_out)
-    return merge(deployments, pods, top, node_cpu_m, node_mem_mi), ""
-
-
-class ClusterScreen:
-    def __init__(self):
-        self.deployments = []
-        self.error = ""
-        self.idx = 0
-        self._done = False
-        self._load_ts = 0.0
-        self._advance_ts = 0.0
-        self._rotate_seconds = max(1.0, float(os.getenv("DEPLOY_ROTATE_SECONDS", "5")))
-        self._scan_seconds = max(10.0, float(os.getenv("CLUSTER_SCREEN_SECONDS", "40")))
-        self.version = get_version()
-
-    def reset(self):
-        self.deployments = []
-        self.error = ""
-        self.idx = 0
-        self._done = False
-        self._load_ts = 0.0
-        self._advance_ts = 0.0
-
-    def finished(self):
-        return self._done
-
-    def _load(self):
-        self.deployments, self.error = collect_cluster()
-        self._load_ts = time.time()
-        self.idx = 0
-        self._advance_ts = 0.0
-        self._done = not bool(self.deployments)
-
-    def _advance(self, now):
-        if not self.deployments:
-            return
-        if self._advance_ts == 0.0:
-            self._advance_ts = now
-            return
-        if now - self._advance_ts < self._rotate_seconds:
-            return
-        self._advance_ts = now
-        self.idx += 1
-        if self.idx >= len(self.deployments):
-            self.idx = 0
-            self._done = True
-
-    def render(self):
-        now = time.time()
-        if not self.deployments:
-            if now - self._load_ts >= 5.0:
-                self._load()
-            return render_cluster_offline(self.error, self.version)
-        if now - self._load_ts >= self._scan_seconds:
-            self._load()
-        self._advance(now)
-        deploy = self.deployments[self.idx]
-        return render_cluster_frame(deploy, self.idx + 1, len(self.deployments), self.version)
 
 
 def collect_namespaces():
