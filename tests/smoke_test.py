@@ -19,7 +19,9 @@ from cluster_screen import (
     merge,
     parse_deployments,
     parse_node_allocatable,
+    parse_namespaces,
     parse_pods,
+    parse_pods_by_namespace,
     parse_top_pods,
     parse_cpu,
     parse_mem,
@@ -93,6 +95,42 @@ ns2        b-app-def34-pod1  1m          26Mi
 """
 
 NODE_JSON = """{"items": [{"status": {"allocatable": {"cpu": "4", "memory": "15772376Ki"}}}]}"""
+
+NS_JSON = """{
+  "items": [
+    {"metadata": {"name": "argocd"}, "status": {"phase": "Active"}},
+    {"metadata": {"name": "kube-node-lease"}, "status": {"phase": "Active"}},
+    {"metadata": {"name": "default"}, "status": {"phase": "Active"}},
+    {"metadata": {"name": "kube-public"}, "status": {"phase": "Active"}}
+  ]
+}"""
+
+PODS_NS_JSON = """{
+  "items": [
+    {"metadata": {"name": "pod-1", "namespace": "argocd", "creationTimestamp": "2026-08-16T10:00:00Z"},
+     "status": {"containerStatuses": [
+       {"restartCount": 3, "state": {"running": {}}}]}},
+    {"metadata": {"name": "pod-2", "namespace": "argocd", "creationTimestamp": "2026-08-16T11:00:00Z"},
+     "status": {"containerStatuses": [
+       {"restartCount": 1, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]}},
+    {"metadata": {"name": "pod-3", "namespace": "default", "creationTimestamp": "2026-08-15T09:00:00Z"},
+     "status": {"containerStatuses": [{"restartCount": 0, "state": {"running": {}}}]}}
+  ]
+}"""
+
+
+class NamespaceParsingTests(unittest.TestCase):
+    def test_parse_namespaces_filters_and_sorts(self):
+        names = parse_namespaces(NS_JSON)
+        self.assertEqual(names, ["argocd", "default"])
+
+    def test_parse_pods_by_namespace(self):
+        pods = parse_pods_by_namespace(PODS_NS_JSON)
+        self.assertEqual(pods["pod-1"][0], "argocd")
+        self.assertEqual(pods["pod-1"][1], 3)
+        self.assertEqual(pods["pod-1"][2], "")
+        self.assertEqual(pods["pod-2"][2], "ImagePullBackOff")
+        self.assertEqual(pods["pod-3"][0], "default")
 
 
 class ClusterParsingTests(unittest.TestCase):

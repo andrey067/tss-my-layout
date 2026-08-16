@@ -130,6 +130,38 @@ def parse_top_pods(text):
     return result
 
 
+EXCLUDED_NAMESPACES = {"kube-node-lease", "kube-public"}
+
+
+def parse_namespaces(ns_json):
+    data = json.loads(ns_json)
+    names = [
+        item["metadata"]["name"]
+        for item in data.get("items", [])
+        if item.get("metadata", {}).get("name") not in EXCLUDED_NAMESPACES
+    ]
+    names.sort()
+    return names
+
+
+def parse_pods_by_namespace(pods_json):
+    result = {}
+    for pod in json.loads(pods_json).get("items", []):
+        meta = pod.get("metadata", {})
+        pod_name = meta.get("name")
+        if not pod_name or not meta.get("namespace"):
+            continue
+        restarts = 0
+        reason = ""
+        for cstatus in pod.get("status", {}).get("containerStatuses", []):
+            restarts += int(cstatus.get("restartCount", 0) or 0)
+            if not reason:
+                waiting = cstatus.get("state", {}).get("waiting", {})
+                reason = waiting.get("reason", "")
+        result[pod_name] = (meta["namespace"], restarts, reason, meta.get("creationTimestamp", ""))
+    return result
+
+
 def parse_node_allocatable(node_json):
     nodes = json.loads(node_json).get("items", [])
     if not nodes:
