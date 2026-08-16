@@ -14,10 +14,13 @@ import cluster_screen as cs
 from cluster_screen import (
     ClusterDeployment,
     ClusterScreen,
+    NamespaceInfo,
     aggregate_namespaces,
     deployment_status,
+    draw_radial_gauge,
     fmt_uptime,
     merge,
+    namespace_status,
     parse_deployments,
     parse_node_allocatable,
     parse_namespaces,
@@ -28,10 +31,12 @@ from cluster_screen import (
     parse_mem,
     render_cluster_frame,
     render_cluster_offline,
+    render_namespace_frame,
+    render_namespace_offline,
 )
 from layout import render_calibration_frame, render_orientation_frame
 from system_resource import render_resources_frame
-from shared import W, H
+from shared import GREEN, W, H
 
 MERGE_DEPS = [
     {"namespace": "ns1", "name": "a-app", "ready": 1, "available": 1, "replicas": 1,
@@ -181,6 +186,45 @@ class NamespaceAggregateTests(unittest.TestCase):
         rows = aggregate_namespaces(["empty"], [], {}, {}, 4000, 15402)
         self.assertEqual(rows[0].total_deploys, 0)
         self.assertIsNone(rows[0].health_pct)
+
+
+class NamespaceRenderTests(unittest.TestCase):
+    def test_render_namespace_frame_size(self):
+        info = NamespaceInfo(name="argocd", total_deploys=2, healthy_deploys=2,
+                             ready_pods=2, total_pods=2, restarts=4, cpu_m=42,
+                             mem_mi=512, node_cpu_m=4000, node_mem_mi=15402)
+        img = render_namespace_frame(info, 1, 14, "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+    def test_render_with_sparkline(self):
+        info = NamespaceInfo(name="argocd", total_deploys=1, healthy_deploys=1,
+                             cpu_m=42, mem_mi=512, node_cpu_m=4000, node_mem_mi=15402)
+        img = render_namespace_frame(info, 1, 14, "v1.2.0", sparkline=[1.0, 2.0, 3.0])
+        self.assertEqual(img.size, (W, H))
+
+    def test_render_degraded_with_reason(self):
+        info = NamespaceInfo(name="argocd", total_deploys=2, healthy_deploys=1,
+                             cpu_m=42, mem_mi=512, node_cpu_m=4000, node_mem_mi=15402,
+                             error_reason="ImagePullBackOff")
+        img = render_namespace_frame(info, 2, 14, "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+    def test_render_offline(self):
+        img = render_namespace_offline("deploy: unable to connect", "v1.2.0")
+        self.assertEqual(img.size, (W, H))
+
+    def test_namespace_status(self):
+        self.assertEqual(namespace_status(NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1))[0], "OK")
+        self.assertEqual(namespace_status(NamespaceInfo(name="a", total_deploys=2, healthy_deploys=1))[0], "DEGRADED")
+        self.assertEqual(namespace_status(NamespaceInfo(name="a"))[0], "INFO")
+
+    def test_draw_radial_gauge(self):
+        from shared import new_frame
+        from PIL import ImageDraw
+        img = new_frame()
+        draw = ImageDraw.Draw(img)
+        draw_radial_gauge(draw, 90, 90, 60, 12, 50.0, GREEN, "50%")
+        self.assertEqual(img.size, (W, H))
 
 
 class ClusterParsingTests(unittest.TestCase):

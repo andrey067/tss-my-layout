@@ -26,6 +26,7 @@ from shared import (
     W,
     draw_bar,
     draw_corners,
+    draw_sparkline,
     new_frame,
     truncate,
     usage_color,
@@ -245,6 +246,109 @@ def aggregate_namespaces(namespaces, deployments, pods, top, node_cpu_m, node_me
             error_reason=p["reason"],
         ))
     return out
+
+
+def namespace_status(info):
+    if info.total_deploys == 0:
+        return "INFO", WHITE_DIM
+    if info.healthy_deploys == info.total_deploys:
+        return "OK", GREEN
+    return "DEGRADED", RED
+
+
+def draw_radial_gauge(draw, cx, cy, radius, bar_width, pct, color, text=None):
+    """Segmented radial gauge: pct in 0..100 (None -> empty track)."""
+    bbox = [cx - radius, cy - radius, cx + radius, cy + radius]
+    track_color = (40, 25, 70)
+    for start in range(135, 405, 30):
+        draw.arc(bbox, start, start + 22, fill=track_color, width=bar_width)
+    if pct is None or pct <= 0:
+        pass
+    else:
+        for start in range(135, 405, 30):
+            seg_start = (start - 135) / 270.0 * 100.0
+            if pct <= seg_start:
+                break
+            draw.arc(bbox, start, start + 22, fill=color, width=bar_width)
+    if text:
+        draw.text((cx, cy), text, fill=WHITE_DIM, font=FONT_DATA, anchor="mm")
+
+
+def _header_ns(draw, version):
+    draw.rectangle([8, 6, W - 9, 8], fill=PURPLE)
+    draw.text((10, 10), "NAMESPACES", fill=PURPLE, font=FONT_BIG)
+    draw.text((228, 14), version, fill=GREEN, font=FONT_TINY)
+    draw.rectangle([8, 34, W - 9, 35], fill=PURPLE_DIM)
+
+
+def render_namespace_frame(info, idx, total, version, sparkline=None):
+    img = new_frame()
+    draw = ImageDraw.Draw(img)
+    _header_ns(draw, version)
+
+    label, color = namespace_status(info)
+    name = truncate(info.name, FONT_BIG, 200, draw)
+    draw.text((18, 46), name, fill=color, font=FONT_BIG)
+    draw.text((300, 50), f"[{label}]", fill=color, font=FONT_SMALL)
+    draw.text((428, 50), f"{idx}/{total}", fill=WHITE_DIM, font=FONT_SMALL)
+
+    gauge_color = GREEN
+    if info.total_deploys > 0:
+        hp = info.health_pct
+        if hp is None:
+            gauge_color = WHITE_DIM
+        elif hp >= 100:
+            gauge_color = GREEN
+        elif hp <= 0:
+            gauge_color = RED
+        else:
+            gauge_color = ORANGE
+        text = "--" if hp is None else f"{hp:.0f}%"
+    else:
+        text = "--"
+    draw_radial_gauge(draw, 70, 110, 46, 9, info.health_pct, gauge_color, text)
+    draw.text((70, 172), "HEALTH", fill=GREEN_DIM, font=FONT_TINY, anchor="mm")
+
+    draw.text((140, 52), f"DEPLOYS {info.healthy_deploys}/{info.total_deploys}", fill=GREEN if label != "DEGRADED" else RED, font=FONT_DATA)
+    draw.text((140, 78), f"PODS    {info.ready_pods}/{info.total_pods}", fill=CYAN, font=FONT_DATA)
+
+    cpu_pct = _cpu_pct(info.cpu_m, info.node_cpu_m)
+    mem_pct = _mem_pct(info.mem_mi, info.node_mem_mi)
+    draw.text((140, 108), f"CPU {info.cpu_m}m", fill=CYAN, font=FONT_DATA)
+    draw.text((232, 108), f"{cpu_pct:.0f}%", fill=usage_color(cpu_pct), font=FONT_DATA)
+    draw_bar(draw, 275, 112, 180, 5, cpu_pct, usage_color(cpu_pct))
+
+    draw.text((140, 134), f"MEM {info.mem_mi}Mi", fill=CYAN, font=FONT_DATA)
+    draw.text((232, 134), f"{mem_pct:.0f}%", fill=usage_color(mem_pct), font=FONT_DATA)
+    draw_bar(draw, 275, 138, 180, 5, mem_pct, usage_color(mem_pct))
+
+    restarts = info.restarts
+    restart_color = RED if restarts >= 5 else (ORANGE if restarts >= 1 else GREEN)
+    draw.text((140, 160), f"REST {restarts}", fill=restart_color, font=FONT_DATA)
+    draw_bar(draw, 275, 164, 180, 5, min(restarts, 10) / 10 * 100, restart_color)
+
+    reason = info.error_reason
+    if reason:
+        draw.text((140, 184), f"\u26a0 {reason}", fill=RED, font=FONT_SMALL)
+
+    if sparkline:
+        draw_sparkline(draw, 8, 210, W - 17, 70, list(sparkline), CYAN)
+    else:
+        draw.rectangle([8, 210, W - 9, 280], outline=(40, 25, 70))
+
+    draw_corners(draw)
+    return img
+
+
+def render_namespace_offline(reason, version):
+    img = new_frame()
+    draw = ImageDraw.Draw(img)
+    _header_ns(draw, version)
+    draw.text((18, 60), "NAMESPACES OFFLINE", fill=RED, font=FONT_BIG)
+    if reason:
+        draw.text((18, 100), truncate(reason, FONT_SMALL, W - 40, draw), fill=ORANGE, font=FONT_SMALL)
+    draw_corners(draw)
+    return img
 
 
 @dataclass
