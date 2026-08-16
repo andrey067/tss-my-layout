@@ -227,6 +227,20 @@ class NamespaceScreenTests(unittest.TestCase):
         self.assertGreaterEqual(len(screen.cpu_hist), 1)
         self.assertLessEqual(len(screen.cpu_hist), 60)
 
+    def test_first_render_after_reset_loads_and_shows_namespace(self):
+        real_collect = cs.collect_namespaces
+        info = NamespaceInfo(name="argocd", total_deploys=1, healthy_deploys=1)
+        cs.collect_namespaces = lambda: ([info], "")
+        try:
+            screen = cs.NamespaceScreen()
+            screen.reset()
+            img = screen.render()
+            self.assertEqual(len(screen.namespaces), 1)
+            self.assertEqual(screen.error, "")
+            self.assertEqual(img.size, (W, H))
+        finally:
+            cs.collect_namespaces = real_collect
+
 
 class ClusterEraRemovalTests(unittest.TestCase):
     def test_cluster_era_symbols_removed(self):

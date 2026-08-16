@@ -255,10 +255,11 @@ def render_namespace_frame(info, idx, total, version, sparkline=None):
     _header_ns(draw, version)
 
     label, color = namespace_status(info)
-    name = truncate(info.name, FONT_BIG, 200, draw)
-    draw.text((18, 46), name, fill=color, font=FONT_BIG)
-    draw.text((300, 50), f"[{label}]", fill=color, font=FONT_SMALL)
-    draw.text((428, 50), f"{idx}/{total}", fill=WHITE_DIM, font=FONT_SMALL)
+    name = truncate(info.name, FONT_BIG, 190, draw)
+    draw.text((130, 50), name, fill=color, font=FONT_BIG)
+    draw.text((330, 54), f"[{label}]", fill=color, font=FONT_SMALL)
+    draw.text((428, 54), f"{idx}/{total}", fill=WHITE_DIM, font=FONT_SMALL)
+    draw.text((130, 78), f"ns: {info.name}", fill=WHITE_DIM, font=FONT_SMALL)
 
     gauge_color = GREEN
     if info.total_deploys > 0:
@@ -274,35 +275,35 @@ def render_namespace_frame(info, idx, total, version, sparkline=None):
         text = "--" if hp is None else f"{hp:.0f}%"
     else:
         text = "--"
-    draw_radial_gauge(draw, 70, 110, 46, 9, info.health_pct, gauge_color, text)
-    draw.text((70, 172), "HEALTH", fill=GREEN_DIM, font=FONT_TINY, anchor="mm")
+    draw_radial_gauge(draw, 70, 120, 46, 9, info.health_pct, gauge_color, text)
+    draw.text((70, 182), "HEALTH", fill=GREEN_DIM, font=FONT_TINY, anchor="mm")
 
-    draw.text((140, 52), f"DEPLOYS {info.healthy_deploys}/{info.total_deploys}", fill=GREEN if label != "DEGRADED" else RED, font=FONT_DATA)
-    draw.text((140, 78), f"PODS    {info.ready_pods}/{info.total_pods}", fill=CYAN, font=FONT_DATA)
+    draw.text((130, 104), f"DEPLOYS {info.healthy_deploys}/{info.total_deploys}", fill=GREEN if label != "DEGRADED" else RED, font=FONT_DATA)
+    draw.text((130, 128), f"PODS    {info.ready_pods}/{info.total_pods}", fill=CYAN, font=FONT_DATA)
 
     cpu_pct = _cpu_pct(info.cpu_m, info.node_cpu_m)
     mem_pct = _mem_pct(info.mem_mi, info.node_mem_mi)
-    draw.text((140, 108), f"CPU {info.cpu_m}m", fill=CYAN, font=FONT_DATA)
-    draw.text((232, 108), f"{cpu_pct:.0f}%", fill=usage_color(cpu_pct), font=FONT_DATA)
-    draw_bar(draw, 275, 112, 180, 5, cpu_pct, usage_color(cpu_pct))
+    draw.text((130, 152), f"CPU {info.cpu_m}m", fill=CYAN, font=FONT_DATA)
+    draw.text((232, 152), f"{cpu_pct:.0f}%", fill=usage_color(cpu_pct), font=FONT_DATA)
+    draw_bar(draw, 275, 156, 180, 5, cpu_pct, usage_color(cpu_pct))
 
-    draw.text((140, 134), f"MEM {info.mem_mi}Mi", fill=CYAN, font=FONT_DATA)
-    draw.text((232, 134), f"{mem_pct:.0f}%", fill=usage_color(mem_pct), font=FONT_DATA)
-    draw_bar(draw, 275, 138, 180, 5, mem_pct, usage_color(mem_pct))
+    draw.text((130, 178), f"MEM {info.mem_mi}Mi", fill=CYAN, font=FONT_DATA)
+    draw.text((232, 178), f"{mem_pct:.0f}%", fill=usage_color(mem_pct), font=FONT_DATA)
+    draw_bar(draw, 275, 182, 180, 5, mem_pct, usage_color(mem_pct))
 
     restarts = info.restarts
     restart_color = RED if restarts >= 5 else (ORANGE if restarts >= 1 else GREEN)
-    draw.text((140, 160), f"REST {restarts}", fill=restart_color, font=FONT_DATA)
-    draw_bar(draw, 275, 164, 180, 5, min(restarts, 10) / 10 * 100, restart_color)
+    draw.text((130, 204), f"REST {restarts}", fill=restart_color, font=FONT_DATA)
+    draw_bar(draw, 275, 208, 180, 5, min(restarts, 10) / 10 * 100, restart_color)
 
     reason = info.error_reason
     if reason:
-        draw.text((140, 184), f"\u26a0 {reason}", fill=RED, font=FONT_SMALL)
+        draw.text((130, 230), f"\u26a0 {reason}", fill=RED, font=FONT_SMALL)
 
     if sparkline:
-        draw_sparkline(draw, 8, 210, W - 17, 70, list(sparkline), CYAN)
+        draw_sparkline(draw, 8, 250, W - 17, 44, list(sparkline), CYAN)
     else:
-        draw.rectangle([8, 210, W - 9, 280], outline=(40, 25, 70))
+        draw.rectangle([8, 250, W - 9, 294], outline=(40, 25, 70))
 
     draw_corners(draw)
     return img
@@ -413,7 +414,8 @@ class NamespaceScreen:
         if not self.namespaces:
             if now - self._load_ts >= 5.0:
                 self._load()
-            return render_namespace_offline(self.error, self.version)
+            if not self.namespaces:
+                return render_namespace_offline(self.error, self.version)
         if now - self._load_ts >= self._scan_seconds:
             self._load()
         self._advance(now)
