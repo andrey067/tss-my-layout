@@ -4,9 +4,11 @@
 Rendered at 2x and downsampled so arcs, charts and text are anti-aliased.
 """
 
+import json
 import math
 import os
 import socket
+import subprocess
 import time
 from collections import deque
 from datetime import datetime
@@ -67,9 +69,50 @@ _SKIP_IFACE = ("lo", "docker", "br-", "veth", "cni", "flannel", "tailscale", "vi
 HISTORY = 90
 
 
-def _disk_mounts():
-    raw = os.getenv("DISK_MOUNTS", "/,/mnt/media")
-    return [m.strip() for m in raw.split(",") if m.strip()]
+def _mounts_of(node):
+    found = []
+    for mp in node.get("mountpoints") or [node.get("mountpoint")]:
+        if mp and not mp.startswith(("/boot", "[SWAP]", "/snap")):
+            found.append(mp)
+    for child in node.get("children") or []:
+        found.extend(_mounts_of(child))
+    return found
+
+
+def list_disks(psutil):
+    """Physical disks as (name, pct|None, total_bytes); pct None = not mounted."""
+    try:
+        out = subprocess.run(
+            ["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,MOUNTPOINT"],
+            capture_output=True, text=True, timeout=3, check=True,
+        ).stdout
+        devices = json.loads(out).get("blockdevices", [])
+    except Exception:
+        devices = []
+
+    disks = []
+    for dev in devices:
+        if dev.get("type") != "disk" or dev["name"].startswith(("loop", "zram", "sr")):
+            continue
+        mounts = _mounts_of(dev)
+        if not mounts:
+            disks.append((dev["name"], None, int(dev.get("size") or 0)))
+            continue
+        mount = "/" if "/" in mounts else mounts[0]
+        try:
+            u = psutil.disk_usage(mount)
+        except OSError:
+            continue
+        name = "root" if mount == "/" else os.path.basename(mount.rstrip("/")) or dev["name"]
+        disks.append((name, u.percent, u.total))
+
+    if not disks:  # fallback (no lsblk, e.g. macOS)
+        try:
+            u = psutil.disk_usage("/")
+            disks.append(("root", u.percent, u.total))
+        except OSError:
+            pass
+    return disks
 
 
 def _host_ip():
@@ -122,13 +165,7 @@ def get_local_stats():
         return {}
 
     mem = psutil.virtual_memory()
-    disks = []
-    for mount in _disk_mounts():
-        try:
-            u = psutil.disk_usage(mount)
-            disks.append((mount, u.percent, u.used, u.total))
-        except OSError:
-            continue
+    disks = list_disks(psutil)
     sent, recv = _net_totals(psutil)
     try:
         load = os.getloadavg()
@@ -350,29 +387,32 @@ def render_resources_frame(stats):
     c.area_chart(gx0, gy0, gx1, gy1, hist, level_color(cpu, TEAL), vmax=100)
 
     # ── Network ──
-    c.panel(244, 182, 472, 246)
+    c.panel(244, 182, 472, 232)
     rx = stats.get("rx_hist", [])
     tx = stats.get("tx_hist", [])
-    c.text((256, 192), "REDE", 10, MUTED, bold=True)
-    c.text((300, 191), f"↓ {fmt_rate(rx[-1] if rx else 0)}", 11, BLUE, bold=True)
-    c.text((460, 191), f"↑ {fmt_rate(tx[-1] if tx else 0)}", 11, PINK, bold=True, anchor="ra")
+    c.text((256, 191), "REDE", 10, MUTED, bold=True)
+    c.text((300, 190), f"↓ {fmt_rate(rx[-1] if rx else 0)}", 11, BLUE, bold=True)
+    c.text((460, 190), f"↑ {fmt_rate(tx[-1] if tx else 0)}", 11, PINK, bold=True, anchor="ra")
     peak = max(rx + tx + [1.0])
-    c.area_chart(256, 210, 460, 238, rx, BLUE, vmax=peak)
-    c.area_chart(256, 210, 460, 238, tx, PINK, vmax=peak, fill=False)
+    c.area_chart(256, 206, 460, 226, rx, BLUE, vmax=peak)
+    c.area_chart(256, 206, 460, 226, tx, PINK, vmax=peak, fill=False)
 
     # ── Disks ──
-    disks = stats.get("disks", [])[:2]
-    c.panel(244, 252, 472, 312)
-    c.text((256, 262), "DISCOS", 10, MUTED, bold=True)
-    for i, (mount, pct, used, total) in enumerate(disks):
-        y = 280 + i * 16
-        color = level_color(pct, TEAL)
-        name = "root" if mount == "/" else os.path.basename(mount.rstrip("/")) or mount
+    disks = stats.get("disks", [])[:4]
+    c.panel(244, 238, 472, 312)
+    c.text((256, 247), "DISCOS", 10, MUTED, bold=True)
+    gap = 14 if len(disks) > 3 else 17
+    for i, (name, pct, total) in enumerate(disks):
+        y = 268 + i * gap
         c.text((256, y), name, 10, TEXT, anchor="lm")
+        if pct is None:
+            c.text((306, y), "não montado", 10, FAINT, anchor="lm")
+            c.text((460, y), fmt_size(total), 10, FAINT, anchor="rm")
+            continue
         c.rect(306, y - 3, 384, y + 3, TRACK, radius=3)
-        c.rect(306, y - 3, 306 + 78 * min(pct, 100) / 100, y + 3, color, radius=3)
+        c.rect(306, y - 3, 306 + 78 * min(pct, 100) / 100, y + 3, level_color(pct, TEAL), radius=3)
         c.text((460, y), f"{pct:.0f}% · {fmt_size(total)}", 10, MUTED, anchor="rm")
     if not disks:
-        c.text((256, 284), "sem dados", 10, FAINT, anchor="lm")
+        c.text((256, 270), "sem dados", 10, FAINT, anchor="lm")
 
     return c.done()

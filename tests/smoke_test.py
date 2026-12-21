@@ -27,7 +27,7 @@ SAMPLE = {
     "mem_used": 12.7e9,
     "mem_total": 15.5e9,
     "temp": 58.0,
-    "disks": [("/", 53.0, 234e9, 466e9), ("/mnt/media", 93.0, 433e9, 466e9)],
+    "disks": [("root", 53.0, 466e9), ("media", 93.0, 466e9), ("sdc", None, 1000e9)],
     "uptime": 8 * 86400 + 4 * 3600,
     "cpu_hist": [10 + (i * 7) % 60 for i in range(90)],
     "rx_hist": [1e6 * ((i * 3) % 10) for i in range(90)],
