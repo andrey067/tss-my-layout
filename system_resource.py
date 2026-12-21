@@ -1,102 +1,292 @@
 #!/usr/bin/env python3
-"""System resources data collection and rendering."""
+"""System resources screen: data collection and rendering (480x320 canvas).
 
+Rendered at 2x and downsampled so arcs, charts and text are anti-aliased.
+"""
+
+import math
 import os
+import socket
 import time
 from collections import deque
 from datetime import datetime
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
-from shared import (
-    BORDER,
-    CYAN,
-    FONT_BIG,
-    FONT_DATA,
-    FONT_SMALL,
-    FONT_TINY,
-    GREEN,
-    GREEN_DIM,
-    PURPLE,
-    PURPLE_DIM,
-    WHITE_DIM,
-    W,
-    H,
-    draw_bar,
-    draw_corners,
-    draw_sparkline,
-    new_frame,
-    temp_color,
-    usage_color,
-)
+from shared import W, H
+
+# ── Supersampling ──────────────────────────────────────────────
+S = 2
+
+# ── Palette (graphite + accents) ───────────────────────────────
+BG = (9, 11, 15)
+PANEL = (19, 23, 30)
+EDGE = (33, 39, 50)
+TRACK = (38, 44, 56)
+TEXT = (232, 237, 243)
+MUTED = (128, 137, 150)
+FAINT = (72, 80, 94)
+
+TEAL = (45, 212, 191)
+VIOLET = (167, 139, 250)
+BLUE = (96, 165, 250)
+PINK = (244, 114, 182)
+AMBER = (251, 191, 36)
+ROSE = (251, 113, 133)
+
+# ── Fonts ──────────────────────────────────────────────────────
+_REGULAR = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+]
+_BOLD = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+]
+_font_cache = {}
+
+
+def font(size, bold=False):
+    key = (size, bold)
+    if key not in _font_cache:
+        loaded = None
+        for path in _BOLD if bold else _REGULAR:
+            try:
+                loaded = ImageFont.truetype(path, size * S)
+                break
+            except OSError:
+                continue
+        _font_cache[key] = loaded or ImageFont.load_default()
+    return _font_cache[key]
+
+
+# ── Config ─────────────────────────────────────────────────────
+_SKIP_IFACE = ("lo", "docker", "br-", "veth", "cni", "flannel", "tailscale", "virbr", "kube", "vxlan")
+HISTORY = 90
+
+
+def _disk_mounts():
+    raw = os.getenv("DISK_MOUNTS", "/,/mnt/media")
+    return [m.strip() for m in raw.split(",") if m.strip()]
+
+
+def _host_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return ""
+
+
+# ── Data collection ────────────────────────────────────────────
+def _net_totals(psutil):
+    wanted = os.getenv("NET_IFACE", "").strip()
+    sent = recv = 0
+    for name, c in psutil.net_io_counters(pernic=True).items():
+        if wanted:
+            if name != wanted:
+                continue
+        elif name.startswith(_SKIP_IFACE):
+            continue
+        sent += c.bytes_sent
+        recv += c.bytes_recv
+    return sent, recv
+
+
+def _cpu_temp(psutil):
+    try:
+        temps = psutil.sensors_temperatures()
+    except Exception:
+        return 0.0
+    for name in ("k10temp", "coretemp", "cpu_thermal", "zenpower", "soc_dts0"):
+        if temps.get(name):
+            for entry in temps[name]:
+                if entry.label in ("Tctl", "Tdie", "Package id 0"):
+                    return entry.current
+            return temps[name][0].current
+    for entries in temps.values():
+        if entries:
+            return entries[0].current
+    return 0.0
 
 
 def get_local_stats():
     try:
         import psutil
+    except ImportError:
+        return {}
 
-        cpu = psutil.cpu_percent(interval=0)
-        mem = psutil.virtual_memory()
-        temp = 0.0
+    mem = psutil.virtual_memory()
+    disks = []
+    for mount in _disk_mounts():
         try:
-            temps = psutil.sensors_temperatures()
-            for name in ("coretemp", "cpu_thermal", "k10temp", "soc_dts0"):
-                if name in temps and temps[name]:
-                    temp = temps[name][0].current
-                    break
-            if temp == 0 and temps:
-                temp = next(iter(temps.values()))[0].current
-        except Exception:
-            pass
+            u = psutil.disk_usage(mount)
+            disks.append((mount, u.percent, u.used, u.total))
+        except OSError:
+            continue
+    sent, recv = _net_totals(psutil)
+    try:
+        load = os.getloadavg()
+    except OSError:
+        load = (0.0, 0.0, 0.0)
 
-        disk_pct = 0.0
-        for mount in ("/DATA", "/"):
-            try:
-                disk_pct = psutil.disk_usage(mount).percent
-                break
-            except Exception:
-                continue
-
-        return {
-            "cpu": cpu,
-            "mem_pct": mem.percent,
-            "temp": temp,
-            "disk_pct": disk_pct,
-            "net_sent": psutil.net_io_counters().bytes_sent,
-            "net_recv": psutil.net_io_counters().bytes_recv,
-            "uptime": time.time() - psutil.boot_time(),
-        }
-    except Exception:
-        return {
-            "cpu": 0,
-            "mem_pct": 0,
-            "temp": 0,
-            "disk_pct": 0,
-            "net_sent": 0,
-            "net_recv": 0,
-            "uptime": 0,
-        }
+    return {
+        "cpu": psutil.cpu_percent(interval=0),
+        "cores": psutil.cpu_count() or 1,
+        "load": load,
+        "mem_pct": mem.percent,
+        "mem_used": mem.total - mem.available,
+        "mem_total": mem.total,
+        "temp": _cpu_temp(psutil),
+        "disks": disks,
+        "net_sent": sent,
+        "net_recv": recv,
+        "uptime": time.time() - psutil.boot_time(),
+    }
 
 
 class SystemResourceScreen:
     def __init__(self):
-        self.net_hist = deque(maxlen=40)
-        self.prev_total = None
-        self.prev_ts = None
+        self.cpu_hist = deque(maxlen=HISTORY)
+        self.rx_hist = deque(maxlen=HISTORY)
+        self.tx_hist = deque(maxlen=HISTORY)
+        self._prev = None
+        self.hostname = socket.gethostname().split(".")[0]
+        self.ip = _host_ip()
 
     def render(self):
         stats = get_local_stats()
         now = time.time()
-        total = stats.get("net_sent", 0) + stats.get("net_recv", 0)
-        if self.prev_total is not None and self.prev_ts is not None:
-            delta = now - self.prev_ts
-            if delta > 0:
-                self.net_hist.append(max(0.0, (total - self.prev_total) / 1048576 / delta))
-        self.prev_total = total
-        self.prev_ts = now
-        return render_resources_frame(stats, self.net_hist)
+        sent, recv = stats.get("net_sent", 0), stats.get("net_recv", 0)
+        if self._prev:
+            dt = now - self._prev[0]
+            if dt > 0:
+                self.tx_hist.append(max(0.0, (sent - self._prev[1]) / dt))
+                self.rx_hist.append(max(0.0, (recv - self._prev[2]) / dt))
+        self._prev = (now, sent, recv)
+        self.cpu_hist.append(float(stats.get("cpu", 0)))
+
+        stats["hostname"] = self.hostname
+        stats["ip"] = self.ip
+        stats["cpu_hist"] = list(self.cpu_hist)
+        stats["rx_hist"] = list(self.rx_hist)
+        stats["tx_hist"] = list(self.tx_hist)
+        return render_resources_frame(stats)
 
 
+# ── Formatting ─────────────────────────────────────────────────
+def fmt_rate(bps):
+    for unit, div in (("GB/s", 1e9), ("MB/s", 1e6), ("KB/s", 1e3)):
+        if bps >= div:
+            return f"{bps / div:.1f} {unit}"
+    return f"{bps:.0f} B/s"
+
+
+def fmt_size(b):
+    for unit, div in (("T", 1e12), ("G", 1e9), ("M", 1e6)):
+        if b >= div:
+            return f"{b / div:.1f}{unit}" if b / div < 100 else f"{b / div:.0f}{unit}"
+    return f"{b:.0f}B"
+
+
+def fmt_uptime(seconds):
+    s = int(seconds)
+    d, h, m = s // 86400, (s % 86400) // 3600, (s % 3600) // 60
+    return f"{d}d {h}h" if d else f"{h}h {m:02d}m"
+
+
+_WEEKDAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+_MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+
+
+def level_color(pct, base, warn=75, crit=90):
+    if pct >= crit:
+        return ROSE
+    if pct >= warn:
+        return AMBER
+    return base
+
+
+def mix(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+# ── Drawing primitives (all coords in 1x units) ────────────────
+class Canvas:
+    def __init__(self):
+        self.img = Image.new("RGB", (W * S, H * S), BG)
+        self.d = ImageDraw.Draw(self.img)
+
+    @staticmethod
+    def _s(v):
+        return int(round(v * S))
+
+    def panel(self, x0, y0, x1, y1, radius=10):
+        self.d.rounded_rectangle(
+            [self._s(x0), self._s(y0), self._s(x1), self._s(y1)],
+            radius=self._s(radius), fill=PANEL, outline=EDGE, width=S,
+        )
+
+    def rect(self, x0, y0, x1, y1, fill, radius=0):
+        if x1 <= x0:
+            return
+        box = [self._s(x0), self._s(y0), self._s(x1), self._s(y1)]
+        if radius:
+            r = min(self._s(radius), (box[3] - box[1]) // 2, (box[2] - box[0]) // 2)
+            self.d.rounded_rectangle(box, radius=r, fill=fill)
+        else:
+            self.d.rectangle(box, fill=fill)
+
+    def text(self, xy, s, size, color, bold=False, anchor="la"):
+        self.d.text((self._s(xy[0]), self._s(xy[1])), s, font=font(size, bold), fill=color, anchor=anchor)
+
+    def text_w(self, s, size, bold=False):
+        return self.d.textlength(s, font=font(size, bold)) / S
+
+    def circle(self, cx, cy, r, fill):
+        self.d.ellipse([self._s(cx - r), self._s(cy - r), self._s(cx + r), self._s(cy + r)], fill=fill)
+
+    def gauge(self, cx, cy, r, width, pct, color):
+        box = [self._s(cx - r), self._s(cy - r), self._s(cx + r), self._s(cy + r)]
+        start, sweep = 135, 270
+        self.d.arc(box, start, start + sweep, fill=TRACK, width=self._s(width))
+        pct = max(0.0, min(100.0, pct))
+        if pct > 0.5:
+            end = start + sweep * pct / 100
+            self.d.arc(box, start, end, fill=color, width=self._s(width))
+            # rounded caps
+            rc = r - width / 2
+            for ang in (start, end):
+                a = math.radians(ang)
+                self.circle(cx + rc * math.cos(a), cy + rc * math.sin(a), width / 2, color)
+
+    def area_chart(self, x0, y0, x1, y1, data, color, vmax=None, fill=True):
+        if len(data) < 2:
+            return
+        top = vmax if vmax is not None else max(max(data), 1e-9)
+        n = HISTORY
+        step = (x1 - x0) / (n - 1)
+        offset = n - len(data)
+        pts = []
+        for i, v in enumerate(data):
+            x = x0 + (offset + i) * step
+            y = y1 - (min(v, top) / top) * (y1 - y0)
+            pts.append((self._s(x), self._s(y)))
+        if fill:
+            poly = pts + [(pts[-1][0], self._s(y1)), (pts[0][0], self._s(y1))]
+            self.d.polygon(poly, fill=mix(PANEL, color, 0.22))
+        self.d.line(pts, fill=color, width=self._s(1.5), joint="curve")
+
+    def done(self):
+        return self.img.resize((W, H), Image.LANCZOS)
+
+
+# ── Frame ──────────────────────────────────────────────────────
 def get_version():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
     try:
@@ -107,48 +297,82 @@ def get_version():
         return ""
 
 
-def render_resources_frame(stats, net_hist):
-    img = new_frame()
-    draw = ImageDraw.Draw(img)
+def _gauge_card(c, x0, label, pct, value, sub, color):
+    x1 = x0 + 150
+    c.panel(x0, 42, x1, 176)
+    cx, cy = (x0 + x1) / 2, 112
+    c.text((x0 + 12, 52), label, 10, MUTED, bold=True)
+    c.gauge(cx, cy, 40, 8, pct, color)
+    c.text((cx, cy), value, 20, TEXT, bold=True, anchor="mm")
+    c.text((cx, cy + 50), sub, 10, MUTED, anchor="mm")
 
-    draw.rectangle([8, 6, W - 9, 8], fill=PURPLE)
-    draw.text((10, 10), "RESOURCES", fill=PURPLE, font=FONT_BIG)
-    draw.text((145, 14), get_version(), fill=GREEN, font=FONT_TINY)
-    draw.rectangle([8, 34, W - 9, 35], fill=PURPLE_DIM)
 
-    x0, x1 = 8, W - 9
-    y0, y1 = 44, H - 26
-    draw.rectangle([x0, y0, x1, y1], outline=BORDER, width=1)
+def render_resources_frame(stats):
+    c = Canvas()
+    now = datetime.now()
 
+    # ── Header ──
+    c.circle(16, 20, 4, TEAL)
+    c.text((26, 20), stats.get("hostname", "homelab").upper(), 15, TEXT, bold=True, anchor="lm")
+    hx = 26 + c.text_w(stats.get("hostname", "homelab").upper(), 15, bold=True) + 10
+    c.text((hx, 21), f"{stats.get('ip', '')}  ·  up {fmt_uptime(stats.get('uptime', 0))}", 10, MUTED, anchor="lm")
+    c.text((472, 20), now.strftime("%H:%M"), 20, TEXT, bold=True, anchor="rm")
+    tw = c.text_w(now.strftime("%H:%M"), 20, bold=True)
+    date = f"{_WEEKDAYS[now.weekday()]} {now.day} {_MONTHS[now.month - 1]}"
+    c.text((472 - tw - 8, 21), date, 10, MUTED, anchor="rm")
+
+    # ── Gauges ──
     cpu = float(stats.get("cpu", 0))
+    load = stats.get("load", (0, 0, 0))
+    _gauge_card(c, 8, "CPU", cpu, f"{cpu:.0f}%",
+                f"load {load[0]:.2f} · {stats.get('cores', 0)} cores", level_color(cpu, TEAL))
+
     mem = float(stats.get("mem_pct", 0))
+    _gauge_card(c, 165, "MEMÓRIA", mem, f"{mem:.0f}%",
+                f"{fmt_size(stats.get('mem_used', 0))} / {fmt_size(stats.get('mem_total', 0))}",
+                level_color(mem, VIOLET))
+
     temp = float(stats.get("temp", 0))
-    disk = float(stats.get("disk_pct", 0))
+    tcolor = ROSE if temp >= 80 else AMBER if temp >= 65 else BLUE
+    tstate = "crítico" if temp >= 80 else "quente" if temp >= 65 else "normal"
+    _gauge_card(c, 322, "TEMPERATURA", temp, f"{temp:.0f}°", tstate, tcolor)
 
-    draw.text((18, 58), "CPU", fill=WHITE_DIM, font=FONT_SMALL)
-    draw.text((78, 52), f"{cpu:.0f}%", fill=usage_color(cpu), font=FONT_BIG)
-    draw_bar(draw, 150, 60, 300, 10, cpu, usage_color(cpu))
+    # ── CPU history ──
+    c.panel(8, 182, 236, 312)
+    c.text((20, 192), "CPU · HISTÓRICO", 10, MUTED, bold=True)
+    hist = stats.get("cpu_hist", [])
+    avg = sum(hist) / len(hist) if hist else 0
+    c.text((224, 192), f"média {avg:.0f}%", 10, MUTED, anchor="ra")
+    gx0, gy0, gx1, gy1 = 20, 212, 224, 300
+    for frac in (0.0, 0.5, 1.0):
+        y = gy1 - (gy1 - gy0) * frac
+        c.rect(gx0, y, gx1, y + 0.5, EDGE)
+    c.area_chart(gx0, gy0, gx1, gy1, hist, level_color(cpu, TEAL), vmax=100)
 
-    draw.text((18, 92), "MEM", fill=WHITE_DIM, font=FONT_SMALL)
-    draw.text((78, 86), f"{mem:.0f}%", fill=usage_color(mem), font=FONT_BIG)
-    draw_bar(draw, 150, 94, 300, 10, mem, usage_color(mem))
+    # ── Network ──
+    c.panel(244, 182, 472, 246)
+    rx = stats.get("rx_hist", [])
+    tx = stats.get("tx_hist", [])
+    c.text((256, 192), "REDE", 10, MUTED, bold=True)
+    c.text((300, 191), f"↓ {fmt_rate(rx[-1] if rx else 0)}", 11, BLUE, bold=True)
+    c.text((460, 191), f"↑ {fmt_rate(tx[-1] if tx else 0)}", 11, PINK, bold=True, anchor="ra")
+    peak = max(rx + tx + [1.0])
+    c.area_chart(256, 210, 460, 238, rx, BLUE, vmax=peak)
+    c.area_chart(256, 210, 460, 238, tx, PINK, vmax=peak, fill=False)
 
-    draw.text((18, 126), "TEMP", fill=WHITE_DIM, font=FONT_SMALL)
-    draw.text((74, 120), f"{temp:.0f}C", fill=temp_color(temp), font=FONT_BIG)
-    draw_bar(draw, 150, 128, 300, 10, temp, temp_color(temp))
+    # ── Disks ──
+    disks = stats.get("disks", [])[:2]
+    c.panel(244, 252, 472, 312)
+    c.text((256, 262), "DISCOS", 10, MUTED, bold=True)
+    for i, (mount, pct, used, total) in enumerate(disks):
+        y = 280 + i * 16
+        color = level_color(pct, TEAL)
+        name = "root" if mount == "/" else os.path.basename(mount.rstrip("/")) or mount
+        c.text((256, y), name, 10, TEXT, anchor="lm")
+        c.rect(306, y - 3, 384, y + 3, TRACK, radius=3)
+        c.rect(306, y - 3, 306 + 78 * min(pct, 100) / 100, y + 3, color, radius=3)
+        c.text((460, y), f"{pct:.0f}% · {fmt_size(total)}", 10, MUTED, anchor="rm")
+    if not disks:
+        c.text((256, 284), "sem dados", 10, FAINT, anchor="lm")
 
-    draw.text((18, 160), "DISK", fill=WHITE_DIM, font=FONT_SMALL)
-    draw.text((78, 154), f"{disk:.0f}%", fill=usage_color(disk), font=FONT_BIG)
-    draw_bar(draw, 150, 162, 300, 10, disk, usage_color(disk))
-
-    draw.text((18, 194), "NET", fill=WHITE_DIM, font=FONT_SMALL)
-    current_speed = net_hist[-1] if net_hist else 0
-    draw.text((72, 188), f"{current_speed:.1f} MB/s", fill=CYAN, font=FONT_DATA)
-    draw_sparkline(draw, 150, 194, 300, 58, list(net_hist), CYAN)
-
-    uptime_seconds = int(stats.get("uptime", 0))
-    draw.text((18, 268), f"UP {uptime_seconds // 3600:02d}h {(uptime_seconds % 3600) // 60:02d}m", fill=GREEN_DIM, font=FONT_DATA)
-    draw.text((350, 268), datetime.now().strftime("%H:%M:%S"), fill=GREEN_DIM, font=FONT_DATA)
-
-    draw_corners(draw)
-    return img
+    return c.done()

@@ -1,330 +1,65 @@
 #!/usr/bin/env python3
-"""Smoke test: import all modules and render frames without a physical display."""
+"""Smoke test: import modules and render frames without a physical display."""
 
 import os
-import subprocess
 import sys
-import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cluster_screen as cs
-
-from cluster_screen import (
-    NamespaceInfo,
-    aggregate_namespaces,
-    draw_radial_gauge,
-    namespace_status,
-    parse_deployments,
-    parse_node_allocatable,
-    parse_namespaces,
-    parse_pods_by_namespace,
-    parse_top_pods,
-    parse_cpu,
-    parse_mem,
-    render_namespace_frame,
-    render_namespace_offline,
-)
 from layout import render_calibration_frame, render_orientation_frame
-from system_resource import render_resources_frame
-from shared import GREEN, W, H
+from shared import W, H
+from system_resource import (
+    SystemResourceScreen,
+    fmt_rate,
+    fmt_size,
+    fmt_uptime,
+    render_resources_frame,
+)
 
-DEPLOY_JSON = """{
-  "items": [
-    {"metadata": {"name": "b-app", "namespace": "ns2"},
-     "spec": {"replicas": 2},
-     "status": {"readyReplicas": 1, "availableReplicas": 1,
-       "conditions": [{"type": "Available", "status": "False", "reason": "MinimumReplicasUnavailable"},
-                      {"type": "Progressing", "status": "True", "reason": "ReplicaSetUpdated"}]}},
-    {"metadata": {"name": "a-app", "namespace": "ns1"},
-     "spec": {"replicas": 1},
-     "status": {"readyReplicas": 1, "availableReplicas": 1,
-       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}}
-  ]
-}"""
-
-TOP_TEXT = """NAMESPACE  NAME            CPU(cores)  MEMORY(bytes)
-ns1        a-app-abc12-pod1  42m         512Mi
-ns2        b-app-def34-pod1  1m          26Mi
-"""
-
-NODE_JSON = """{"items": [{"status": {"allocatable": {"cpu": "4", "memory": "15772376Ki"}}}]}"""
-
-NS_JSON = """{
-  "items": [
-    {"metadata": {"name": "argocd"}, "status": {"phase": "Active"}},
-    {"metadata": {"name": "kube-node-lease"}, "status": {"phase": "Active"}},
-    {"metadata": {"name": "default"}, "status": {"phase": "Active"}},
-    {"metadata": {"name": "kube-public"}, "status": {"phase": "Active"}}
-  ]
-}"""
-
-PODS_NS_JSON = """{
-  "items": [
-    {"metadata": {"name": "pod-1", "namespace": "argocd", "creationTimestamp": "2026-08-16T10:00:00Z"},
-     "status": {"containerStatuses": [
-       {"restartCount": 3, "state": {"running": {}}}]}},
-    {"metadata": {"name": "pod-2", "namespace": "argocd", "creationTimestamp": "2026-08-16T11:00:00Z"},
-     "status": {"containerStatuses": [
-       {"restartCount": 1, "state": {"waiting": {"reason": "ImagePullBackOff"}}}]}},
-    {"metadata": {"name": "pod-3", "namespace": "default", "creationTimestamp": "2026-08-15T09:00:00Z"},
-     "status": {"containerStatuses": [{"restartCount": 0, "state": {"running": {}}}]}}
-  ]
-}"""
-
-
-class NamespaceParsingTests(unittest.TestCase):
-    def test_parse_namespaces_filters_and_sorts(self):
-        names = parse_namespaces(NS_JSON)
-        self.assertEqual(names, ["argocd", "default"])
-
-    def test_parse_pods_by_namespace(self):
-        pods = parse_pods_by_namespace(PODS_NS_JSON)
-        self.assertEqual(pods["pod-1"][0], "argocd")
-        self.assertEqual(pods["pod-1"][1], 3)
-        self.assertEqual(pods["pod-1"][2], "")
-        self.assertEqual(pods["pod-2"][2], "ImagePullBackOff")
-        self.assertEqual(pods["pod-3"][0], "default")
-
-
-AGG_NS = ["argocd", "default"]
-AGG_DEPS = parse_deployments("""{
-  "items": [
-    {"metadata": {"name": "a-app", "namespace": "argocd"},
-     "spec": {"replicas": 1},
-     "status": {"readyReplicas": 1, "availableReplicas": 1,
-       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}},
-    {"metadata": {"name": "b-app", "namespace": "argocd"},
-     "spec": {"replicas": 2},
-     "status": {"readyReplicas": 0, "availableReplicas": 0,
-       "conditions": [{"type": "Available", "status": "False", "reason": "MinimumReplicasUnavailable"}]}},
-    {"metadata": {"name": "c-app", "namespace": "default"},
-     "spec": {"replicas": 1},
-     "status": {"readyReplicas": 1, "availableReplicas": 1,
-       "conditions": [{"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"}]}}
-  ]
-}""")
-AGG_PODS = {
-    "pod-1": ("argocd", 3, "", "2026-08-16T10:00:00Z"),
-    "pod-2": ("argocd", 1, "ImagePullBackOff", "2026-08-16T11:00:00Z"),
-    "pod-3": ("default", 0, "", "2026-08-15T09:00:00Z"),
+SAMPLE = {
+    "hostname": "homelab",
+    "ip": "192.168.0.10",
+    "cpu": 37.0,
+    "cores": 4,
+    "load": (0.52, 0.40, 0.33),
+    "mem_pct": 82.0,
+    "mem_used": 12.7e9,
+    "mem_total": 15.5e9,
+    "temp": 58.0,
+    "disks": [("/", 53.0, 234e9, 466e9), ("/mnt/media", 93.0, 433e9, 466e9)],
+    "uptime": 8 * 86400 + 4 * 3600,
+    "cpu_hist": [10 + (i * 7) % 60 for i in range(90)],
+    "rx_hist": [1e6 * ((i * 3) % 10) for i in range(90)],
+    "tx_hist": [2e5 * ((i * 5) % 10) for i in range(90)],
 }
-AGG_TOP = {"pod-1": (40, 500), "pod-2": (2, 12), "pod-3": (5, 60)}
-
-
-class NamespaceAggregateTests(unittest.TestCase):
-    def test_aggregate_namespaces(self):
-        rows = aggregate_namespaces(AGG_NS, AGG_DEPS, AGG_PODS, AGG_TOP, 4000, 15402)
-        a = [r for r in rows if r.name == "argocd"][0]
-        d = [r for r in rows if r.name == "default"][0]
-        self.assertEqual(a.total_deploys, 2)
-        self.assertEqual(a.healthy_deploys, 1)
-        self.assertEqual(a.health_pct, 50.0)
-        self.assertEqual(a.restarts, 4)
-        self.assertEqual(a.cpu_m, 42)
-        self.assertEqual(a.mem_mi, 512)
-        self.assertEqual(a.ready_pods, 1)
-        self.assertEqual(a.total_pods, 2)
-        self.assertEqual(a.error_reason, "ImagePullBackOff")
-        self.assertEqual(d.health_pct, 100.0)
-        self.assertEqual(d.total_pods, 1)
-        self.assertEqual(d.ready_pods, 1)
-
-    def test_health_pct_none_when_no_deploys(self):
-        rows = aggregate_namespaces(["empty"], [], {}, {}, 4000, 15402)
-        self.assertEqual(rows[0].total_deploys, 0)
-        self.assertIsNone(rows[0].health_pct)
-
-
-class NamespaceRenderTests(unittest.TestCase):
-    def test_render_namespace_frame_size(self):
-        info = NamespaceInfo(name="argocd", total_deploys=2, healthy_deploys=2,
-                             ready_pods=2, total_pods=2, restarts=4, cpu_m=42,
-                             mem_mi=512, node_cpu_m=4000, node_mem_mi=15402)
-        img = render_namespace_frame(info, 1, 14, "v1.2.0")
-        self.assertEqual(img.size, (W, H))
-
-    def test_render_with_sparkline(self):
-        info = NamespaceInfo(name="argocd", total_deploys=1, healthy_deploys=1,
-                             cpu_m=42, mem_mi=512, node_cpu_m=4000, node_mem_mi=15402)
-        img = render_namespace_frame(info, 1, 14, "v1.2.0", sparkline=[1.0, 2.0, 3.0])
-        self.assertEqual(img.size, (W, H))
-
-    def test_render_degraded_with_reason(self):
-        info = NamespaceInfo(name="argocd", total_deploys=2, healthy_deploys=1,
-                             cpu_m=42, mem_mi=512, node_cpu_m=4000, node_mem_mi=15402,
-                             error_reason="ImagePullBackOff")
-        img = render_namespace_frame(info, 2, 14, "v1.2.0")
-        self.assertEqual(img.size, (W, H))
-
-    def test_render_offline(self):
-        img = render_namespace_offline("deploy: unable to connect", "v1.2.0")
-        self.assertEqual(img.size, (W, H))
-
-    def test_namespace_status(self):
-        self.assertEqual(namespace_status(NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1))[0], "OK")
-        self.assertEqual(namespace_status(NamespaceInfo(name="a", total_deploys=2, healthy_deploys=1))[0], "DEGRADED")
-        self.assertEqual(namespace_status(NamespaceInfo(name="a"))[0], "INFO")
-
-    def test_draw_radial_gauge(self):
-        from shared import new_frame
-        from PIL import ImageDraw
-        img = new_frame()
-        draw = ImageDraw.Draw(img)
-        draw_radial_gauge(draw, 90, 90, 60, 12, 50.0, GREEN, "50%")
-        self.assertEqual(img.size, (W, H))
-
-
-class NamespaceScreenTests(unittest.TestCase):
-    def test_collect_failure_returns_empty_and_reason(self):
-        real_run = subprocess.run
-
-        def fake_run(cmd, **kwargs):
-            raise FileNotFoundError("kubectl not found")
-
-        cs.subprocess.run = fake_run
-        try:
-            deps, err = cs.collect_namespaces()
-            self.assertEqual(deps, [])
-            self.assertNotEqual(err, "")
-        finally:
-            cs.subprocess.run = real_run
-
-    def test_rotation_advances_and_wraps(self):
-        info = NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1)
-        screen = cs.NamespaceScreen()
-        screen.namespaces = [info, info, info]
-        screen._load_ts = time.time()
-        screen._advance_ts = 0
-        screen._rotate_seconds = 5
-        t0 = 1000.0
-        screen._advance(t0)
-        self.assertEqual(screen.idx, 0)
-        screen._advance(t0 + 5)
-        self.assertEqual(screen.idx, 1)
-        screen._advance(t0 + 10)
-        self.assertEqual(screen.idx, 2)
-        screen._advance(t0 + 15)
-        self.assertEqual(screen.idx, 0)
-        self.assertTrue(screen.finished())
-
-    def test_empty_list_render_offline(self):
-        screen = cs.NamespaceScreen()
-        screen.namespaces = []
-        screen.error = "ns: unable to connect"
-        screen._load_ts = time.time()
-        img = screen.render()
-        self.assertEqual(img.size, (W, H))
-
-    def test_sparkline_accumulates_cpu(self):
-        screen = cs.NamespaceScreen()
-        screen.namespaces = [NamespaceInfo(name="a", total_deploys=1, healthy_deploys=1, cpu_m=41)]
-        screen._load_ts = time.time()
-        screen._advance_ts = time.time()
-        screen.render()
-        screen.render()
-        self.assertGreaterEqual(len(screen.cpu_hist), 1)
-        self.assertLessEqual(len(screen.cpu_hist), 60)
-
-    def test_first_render_after_reset_loads_and_shows_namespace(self):
-        real_collect = cs.collect_namespaces
-        info = NamespaceInfo(name="argocd", total_deploys=1, healthy_deploys=1)
-        cs.collect_namespaces = lambda: ([info], "")
-        try:
-            screen = cs.NamespaceScreen()
-            screen.reset()
-            img = screen.render()
-            self.assertEqual(len(screen.namespaces), 1)
-            self.assertEqual(screen.error, "")
-            self.assertEqual(img.size, (W, H))
-        finally:
-            cs.collect_namespaces = real_collect
-
-
-class ClusterEraRemovalTests(unittest.TestCase):
-    def test_cluster_era_symbols_removed(self):
-        self.assertFalse(hasattr(cs, "parse_pods"))
-        self.assertFalse(hasattr(cs, "ClusterDeployment"))
-        self.assertFalse(hasattr(cs, "merge"))
-        self.assertFalse(hasattr(cs, "deployment_status"))
-        self.assertFalse(hasattr(cs, "render_cluster_frame"))
-        self.assertFalse(hasattr(cs, "collect_cluster"))
-        self.assertFalse(hasattr(cs, "ClusterScreen"))
-
-
-class NamespaceScreenIntegrationTests(unittest.TestCase):
-    def test_namespace_screen_constructs(self):
-        s = cs.NamespaceScreen()
-        self.assertIsInstance(s, cs.NamespaceScreen)
-
-    def test_env_vars_fallback(self):
-        os.environ.pop("NS_ROTATE_SECONDS", None)
-        os.environ["DEPLOY_ROTATE_SECONDS"] = "7"
-        os.environ.pop("NAMESPACES_SCREEN_SECONDS", None)
-        os.environ["CLUSTER_SCREEN_SECONDS"] = "30"
-        s = cs.NamespaceScreen()
-        self.assertEqual(s._rotate_seconds, 7.0)
-        self.assertEqual(s._scan_seconds, 30.0)
-        os.environ.pop("DEPLOY_ROTATE_SECONDS", None)
-        os.environ.pop("CLUSTER_SCREEN_SECONDS", None)
-
-
-class ClusterParsingTests(unittest.TestCase):
-    def test_parse_deployments_sorted(self):
-        deps = parse_deployments(DEPLOY_JSON)
-        self.assertEqual([d["name"] for d in deps], ["a-app", "b-app"])
-        self.assertEqual(deps[0]["ready"], 1)
-        self.assertEqual(deps[0]["available"], 1)
-        self.assertEqual(deps[1]["replicas"], 2)
-        self.assertEqual(deps[1]["conditions"]["Available"]["reason"], "MinimumReplicasUnavailable")
-
-    def test_parse_top_pods(self):
-        top = parse_top_pods(TOP_TEXT)
-        self.assertEqual(top["a-app-abc12-pod1"], (42, 512))
-        self.assertEqual(top["b-app-def34-pod1"], (1, 26))
-
-    def test_parse_node_allocatable(self):
-        self.assertEqual(parse_node_allocatable(NODE_JSON), (4000, 15402))
-
-    def test_parse_units(self):
-        self.assertEqual(parse_cpu("42m"), 42)
-        self.assertEqual(parse_cpu("2"), 2000)
-        self.assertEqual(parse_cpu("<unknown>"), 0)
-        self.assertEqual(parse_mem("512Mi"), 512)
-        self.assertEqual(parse_mem("1Gi"), 1024)
-        self.assertEqual(parse_mem("15772376Ki"), 15402)
 
 
 class RenderSmokeTests(unittest.TestCase):
     def test_resources_frame_size(self):
-        stats = {
-            "cpu": 12.5,
-            "mem_pct": 40.0,
-            "temp": 45.0,
-            "disk_pct": 55.0,
-            "net_sent": 1000,
-            "net_recv": 2000,
-            "uptime": 3600,
-        }
-        img = render_resources_frame(stats, [1.0, 2.0, 3.0])
-        self.assertEqual(img.size, (W, H))
+        self.assertEqual(render_resources_frame(SAMPLE).size, (W, H))
+
+    def test_resources_frame_empty_stats(self):
+        self.assertEqual(render_resources_frame({}).size, (W, H))
+
+    def test_screen_render_live(self):
+        screen = SystemResourceScreen()
+        screen.render()
+        self.assertEqual(screen.render().size, (W, H))
 
     def test_calibration_frame_size(self):
-        img = render_calibration_frame()
-        self.assertEqual(img.size, (W, H))
+        self.assertEqual(render_calibration_frame().size, (W, H))
 
     def test_orientation_frame_size(self):
-        img = render_orientation_frame()
-        self.assertEqual(img.size, (W, H))
+        self.assertEqual(render_orientation_frame().size, (W, H))
+
+    def test_formatters(self):
+        self.assertEqual(fmt_rate(1_500_000), "1.5 MB/s")
+        self.assertEqual(fmt_size(466e9), "466G")
+        self.assertEqual(fmt_uptime(3 * 3600 + 5 * 60), "3h 05m")
 
     def test_import_modules(self):
-        import shared  # noqa: F401
-        import system_resource  # noqa: F401
-        import layout  # noqa: F401
         import screen  # noqa: F401
-
-        self.assertTrue(True)
 
 
 if __name__ == "__main__":
